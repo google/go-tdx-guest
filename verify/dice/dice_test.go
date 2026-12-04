@@ -303,6 +303,10 @@ func signTestDiceQuote(t *testing.T, protected map[any]any, certChain [][]byte, 
 }
 
 func newSyntheticDiceFixture(t *testing.T, leafEKU asn1.ObjectIdentifier) *syntheticDiceFixture {
+	return newSyntheticDiceFixtureWithHook(t, leafEKU, nil)
+}
+
+func newSyntheticDiceFixtureWithHook(t *testing.T, leafEKU asn1.ObjectIdentifier, customizeInterm func(lvl int, tmpl *x509.Certificate, prior []*x509.Certificate)) *syntheticDiceFixture {
 	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
 	notBefore := now.Add(-24 * time.Hour)
@@ -358,6 +362,9 @@ func newSyntheticDiceFixture(t *testing.T, leafEKU asn1.ObjectIdentifier) *synth
 			UnknownExtKeyUsage:    []asn1.ObjectIdentifier{oidTestOtherEKU},
 			ExtraExtensions:       exts,
 			SignatureAlgorithm:    x509.ECDSAWithSHA384,
+		}
+		if customizeInterm != nil {
+			customizeInterm(lvl, tmpl, intermCerts)
 		}
 		c, der := createTestCert(t, tmpl, parentCert, &k.PublicKey, parentKey)
 		intermCerts = append(intermCerts, c)
@@ -810,7 +817,7 @@ func TestVerifyQuoteNegative(t *testing.T) {
 		orig := trustedDiceRootCertificate
 		trustedDiceRootCertificate = nil
 		t.Cleanup(func() { trustedDiceRootCertificate = orig })
-		if _, err := buildRootPool(&Options{}); !errors.Is(err, ErrRootCertUnavailable) {
+		if _, err := buildRootPool(nil); !errors.Is(err, ErrRootCertUnavailable) {
 			t.Errorf("got %v, want %v", err, ErrRootCertUnavailable)
 		}
 	})

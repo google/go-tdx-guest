@@ -19,6 +19,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"fmt"
 	"time"
@@ -103,21 +104,16 @@ func selectLeafCertBySignature(certs []*x509.Certificate, msg *cose.Sign1Message
 	return nil, ErrSignatureInvalid
 }
 
-func verifyCertificateChain(certs []*x509.Certificate, leafCert *x509.Certificate, options *Options) error {
+func verifyCertificateChain(certs []*x509.Certificate, leafCert *x509.Certificate, trustedRoots *x509.CertPool, now time.Time) ([]*x509.Certificate, error) {
 	if err := validateLeafCertUsage(leafCert); err != nil {
-		return err
+		return nil, err
 	}
 
-	roots, err := buildRootPool(options)
+	roots, err := buildRootPool(trustedRoots)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	intermediates := buildIntermediatePool(certs, leafCert)
-
-	now := options.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
 
 	verifyOpts := x509.VerifyOptions{
 		Roots:         roots,
@@ -131,13 +127,17 @@ func verifyCertificateChain(certs []*x509.Certificate, leafCert *x509.Certificat
 
 	chains, err := leafCert.Verify(verifyOpts)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrCertChainVerify, err)
+		return nil, fmt.Errorf("%w: %v", ErrCertChainVerify, err)
 	}
 	if len(chains[0]) < 2 {
-		return fmt.Errorf("%w: verified chain has fewer than 2 certificates", ErrCertChainVerify)
+		return nil, fmt.Errorf("%w: verified chain has fewer than 2 certificates", ErrCertChainVerify)
 	}
 
-	return validateVerifiedChainProfile(chains[0])
+	verifiedChain := chains[0]
+	if err := validateVerifiedChainProfile(verifiedChain); err != nil {
+		return nil, err
+	}
+	return verifiedChain, nil
 }
 
 // processCriticalExtensions verifies that all critical extensions not natively
@@ -153,7 +153,7 @@ func processCriticalExtensions(cert *x509.Certificate) error {
 		if !isRecognizedDiceCriticalExt(oid) {
 			return fmt.Errorf("%w: OID %s", ErrUnhandledCriticalExt, oid.String())
 		}
-		extVal, found := findExtensionValue(cert, oid)
+		extVal, found := findExtensionValue(cert.Extensions, oid)
 		if !found || len(extVal) == 0 {
 			return fmt.Errorf("%w: missing value for OID %s", ErrCriticalExtInvalid, oid.String())
 		}
@@ -170,8 +170,8 @@ func isRecognizedDiceCriticalExt(oid asn1.ObjectIdentifier) bool {
 	return oid.Equal(oidTCGDICEMultiTcbInfo) || oid.Equal(oidTCGDICEConceptualMessageWrapper)
 }
 
-func findExtensionValue(cert *x509.Certificate, oid asn1.ObjectIdentifier) ([]byte, bool) {
-	for _, ext := range cert.Extensions {
+func findExtensionValue(exts []pkix.Extension, oid asn1.ObjectIdentifier) ([]byte, bool) {
+	for _, ext := range exts {
 		if ext.Id.Equal(oid) {
 			return ext.Value, true
 		}
@@ -179,14 +179,21 @@ func findExtensionValue(cert *x509.Certificate, oid asn1.ObjectIdentifier) ([]by
 	return nil, false
 }
 
-func validateDERSequence(b []byte) error {
-	var raw asn1.RawValue
-	rest, err := asn1.Unmarshal(b, &raw)
+func unmarshalASN1Exact(b []byte, val any) error {
+	rest, err := asn1.Unmarshal(b, val)
 	if err != nil {
 		return err
 	}
 	if len(rest) != 0 {
 		return fmt.Errorf("trailing bytes (%d) after ASN.1 value", len(rest))
+	}
+	return nil
+}
+
+func validateDERSequence(b []byte) error {
+	var raw asn1.RawValue
+	if err := unmarshalASN1Exact(b, &raw); err != nil {
+		return err
 	}
 	if raw.Class != asn1.ClassUniversal || raw.Tag != asn1.TagSequence || !raw.IsCompound {
 		return fmt.Errorf("expected ASN.1 SEQUENCE, got class=%d tag=%d compound=%v", raw.Class, raw.Tag, raw.IsCompound)
@@ -216,9 +223,9 @@ func hasDiceAttestationEKU(cert *x509.Certificate) bool {
 	return false
 }
 
-func buildRootPool(options *Options) (*x509.CertPool, error) {
-	if options.TrustedRoots != nil {
-		return options.TrustedRoots, nil
+func buildRootPool(trustedRoots *x509.CertPool) (*x509.CertPool, error) {
+	if trustedRoots != nil {
+		return trustedRoots, nil
 	}
 	if trustedDiceRootCertificate == nil {
 		return nil, ErrRootCertUnavailable
