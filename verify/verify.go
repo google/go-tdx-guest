@@ -172,6 +172,7 @@ const (
 	platformIssuerID         = "platform"
 	tcbInfoPhrase            = "tcbInfo"
 	enclaveIdentityPhrase    = "enclaveIdentity"
+	signaturePhrase          = "signature"
 	certificateType          = "CERTIFICATE"
 	tcbInfoID                = "TDX"
 	qeIdentityID             = "TD_QE"
@@ -420,18 +421,32 @@ func getTcbInfo(ctx context.Context, fmspc string, getter trust.HTTPSGetter, col
 	collateral.TcbInfoIssuerIntermediateCertificate = tcbInfoIntermediateCert
 	collateral.TcbInfoIssuerRootCertificate = tcbInfoRootCert
 
-	if err := json.Unmarshal(body, &collateral.TdxTcbInfo); err != nil {
-		return &trust.AttestationRecreationErr{
-			Msg: fmt.Sprintf("unable to unmarshal tcbInfo response: %v", err),
-		}
-	}
-
+	// The signature of the response covers the bytes of the "tcbInfo" field. Decode the TCB info from those same
+	// bytes, so that the values used for verification are the ones that the signature is verified over.
 	tcbInfoRawBody, err := bodyToRawMessage(tcbInfoPhrase, body)
 	if err != nil {
 		return &trust.AttestationRecreationErr{
 			Msg: err.Error(),
 		}
 	}
+	signatureRawBody, err := bodyToRawMessage(signaturePhrase, body)
+	if err != nil {
+		return &trust.AttestationRecreationErr{
+			Msg: err.Error(),
+		}
+	}
+	var tdxTcbInfo pcs.TdxTcbInfo
+	if err := json.Unmarshal(tcbInfoRawBody, &tdxTcbInfo.TcbInfo); err != nil {
+		return &trust.AttestationRecreationErr{
+			Msg: fmt.Sprintf("unable to unmarshal tcbInfo response: %v", err),
+		}
+	}
+	if err := json.Unmarshal(signatureRawBody, &tdxTcbInfo.Signature); err != nil {
+		return &trust.AttestationRecreationErr{
+			Msg: fmt.Sprintf("unable to unmarshal tcbInfo signature: %v", err),
+		}
+	}
+	collateral.TdxTcbInfo = tdxTcbInfo
 	collateral.TcbInfoBody = tcbInfoRawBody
 	return nil
 }
@@ -455,18 +470,32 @@ func getQeIdentity(ctx context.Context, getter trust.HTTPSGetter, collateral *Co
 	collateral.QeIdentityIssuerIntermediateCertificate = qeIdentityIntermediateCert
 	collateral.QeIdentityIssuerRootCertificate = qeIdentityRootCert
 
-	if err := json.Unmarshal(body, &collateral.QeIdentity); err != nil {
-		return &trust.AttestationRecreationErr{
-			Msg: fmt.Sprintf("unable to unmarshal QeIdentity response: %v", err),
-		}
-	}
-
+	// The signature of the response covers the bytes of the "enclaveIdentity" field. Decode the QE identity from
+	// those same bytes, so that the values used for verification are the ones that the signature is verified over.
 	qeIdentityRawBody, err := bodyToRawMessage(enclaveIdentityPhrase, body)
 	if err != nil {
 		return &trust.AttestationRecreationErr{
 			Msg: err.Error(),
 		}
 	}
+	signatureRawBody, err := bodyToRawMessage(signaturePhrase, body)
+	if err != nil {
+		return &trust.AttestationRecreationErr{
+			Msg: err.Error(),
+		}
+	}
+	var qeIdentity pcs.QeIdentity
+	if err := json.Unmarshal(qeIdentityRawBody, &qeIdentity.EnclaveIdentity); err != nil {
+		return &trust.AttestationRecreationErr{
+			Msg: fmt.Sprintf("unable to unmarshal QeIdentity response: %v", err),
+		}
+	}
+	if err := json.Unmarshal(signatureRawBody, &qeIdentity.Signature); err != nil {
+		return &trust.AttestationRecreationErr{
+			Msg: fmt.Sprintf("unable to unmarshal QeIdentity signature: %v", err),
+		}
+	}
+	collateral.QeIdentity = qeIdentity
 	collateral.EnclaveIdentityBody = qeIdentityRawBody
 	return nil
 }

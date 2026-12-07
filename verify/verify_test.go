@@ -15,10 +15,13 @@
 package verify
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -469,6 +472,162 @@ func TestGetQeIdentity(t *testing.T) {
 	collateral := &Collateral{}
 	if err := getQeIdentity(context.Background(), getter, collateral); err != nil {
 		t.Error(err)
+	}
+}
+
+// signedResponseFields returns the raw bytes of the name field and of the signature field of a PCS response body.
+func signedResponseFields(t *testing.T, name string, body []byte) (signedBody, signature json.RawMessage) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatalf("json.Unmarshal() of the %s response failed: %v", name, err)
+	}
+	signedBody, signature = fields[name], fields["signature"]
+	if signedBody == nil || signature == nil {
+		t.Fatalf("the %s response does not have the %q and \"signature\" fields", name, name)
+	}
+	return signedBody, signature
+}
+
+func TestGetTcbInfoDecodesSignedBody(t *testing.T) {
+	const (
+		fmspc = "50806f000000"
+		// otherTcbInfo differs from the TCB info of the sample response in every field that it sets.
+		otherTcbInfo = `{"id":"other","fmspc":"ffffffffffff","tdxModuleIdentities":[{"id":"other"}],"tcbLevels":[]}`
+	)
+	signedBody, signature := signedResponseFields(t, tcbInfoPhrase, testdata.TcbInfoBody)
+	// The signature of the response covers signedBody, so getTcbInfo must decode the TCB info from these bytes.
+	var want pcs.TdxTcbInfo
+	if err := json.Unmarshal(signedBody, &want.TcbInfo); err != nil {
+		t.Fatalf("json.Unmarshal() of the signed TCB info failed: %v", err)
+	}
+	if err := json.Unmarshal(signature, &want.Signature); err != nil {
+		t.Fatalf("json.Unmarshal() of the TCB info signature failed: %v", err)
+	}
+
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "sample_response",
+			body: string(testdata.TcbInfoBody),
+		},
+		{
+			name: "field_with_other_case_after_tcb_info",
+			body: fmt.Sprintf(`{"tcbInfo":%s,"signature":%s,"tcbinfo":%s}`, signedBody, signature, otherTcbInfo),
+		},
+		{
+			name: "field_with_other_case_before_tcb_info",
+			body: fmt.Sprintf(`{"TCBINFO":%s,"tcbInfo":%s,"signature":%s}`, otherTcbInfo, signedBody, signature),
+		},
+		{
+			name: "signature_with_other_case",
+			body: fmt.Sprintf(`{"tcbInfo":%s,"signature":%s,"SIGNATURE":"00"}`, signedBody, signature),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			getter := &testcases.Getter{
+				Responses: map[string]testcases.HTTPResponse{
+					pcs.TcbInfoURL(fmspc): {Header: testcases.TcbInfoHeader, Body: []byte(tc.body)},
+				},
+			}
+			collateral := &Collateral{}
+			if err := getTcbInfo(context.Background(), fmspc, getter, collateral); err != nil {
+				t.Fatalf("getTcbInfo() failed: %v", err)
+			}
+			if !bytes.Equal(collateral.TcbInfoBody, signedBody) {
+				t.Errorf("getTcbInfo() set TcbInfoBody to %s, want %s", collateral.TcbInfoBody, signedBody)
+			}
+			if diff := cmp.Diff(want, collateral.TdxTcbInfo); diff != "" {
+				t.Errorf("getTcbInfo() set a TdxTcbInfo that differs from the signed TCB info (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestGetTcbInfoMissingSignature(t *testing.T) {
+	const fmspc = "50806f000000"
+	signedBody, _ := signedResponseFields(t, tcbInfoPhrase, testdata.TcbInfoBody)
+	getter := &testcases.Getter{
+		Responses: map[string]testcases.HTTPResponse{
+			pcs.TcbInfoURL(fmspc): {Header: testcases.TcbInfoHeader, Body: []byte(fmt.Sprintf(`{"tcbInfo":%s}`, signedBody))},
+		},
+	}
+	wantErr := `"signature" field is missing in the response received`
+	if err := getTcbInfo(context.Background(), fmspc, getter, &Collateral{}); err == nil || err.Error() != wantErr {
+		t.Errorf("getTcbInfo() = %v. Want error %v", err, wantErr)
+	}
+}
+
+func TestGetQeIdentityDecodesSignedBody(t *testing.T) {
+	// otherQeIdentity differs from the QE identity of the sample response in every field that it sets.
+	const otherQeIdentity = `{"id":"other","isvprodid":65535,"tcbLevels":[]}`
+	signedBody, signature := signedResponseFields(t, enclaveIdentityPhrase, testdata.QeIdentityBody)
+	// The signature of the response covers signedBody, so getQeIdentity must decode the QE identity from these bytes.
+	var want pcs.QeIdentity
+	if err := json.Unmarshal(signedBody, &want.EnclaveIdentity); err != nil {
+		t.Fatalf("json.Unmarshal() of the signed QE identity failed: %v", err)
+	}
+	if err := json.Unmarshal(signature, &want.Signature); err != nil {
+		t.Fatalf("json.Unmarshal() of the QE identity signature failed: %v", err)
+	}
+
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "sample_response",
+			body: string(testdata.QeIdentityBody),
+		},
+		{
+			name: "field_with_other_case_after_enclave_identity",
+			body: fmt.Sprintf(`{"enclaveIdentity":%s,"signature":%s,"enclaveidentity":%s}`, signedBody, signature, otherQeIdentity),
+		},
+		{
+			name: "field_with_other_case_before_enclave_identity",
+			body: fmt.Sprintf(`{"ENCLAVEIDENTITY":%s,"enclaveIdentity":%s,"signature":%s}`, otherQeIdentity, signedBody, signature),
+		},
+		{
+			name: "signature_with_other_case",
+			body: fmt.Sprintf(`{"enclaveIdentity":%s,"signature":%s,"SIGNATURE":"00"}`, signedBody, signature),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			getter := &testcases.Getter{
+				Responses: map[string]testcases.HTTPResponse{
+					pcs.QeIdentityURL(): {Header: testcases.QeIdentityHeader, Body: []byte(tc.body)},
+				},
+			}
+			collateral := &Collateral{}
+			if err := getQeIdentity(context.Background(), getter, collateral); err != nil {
+				t.Fatalf("getQeIdentity() failed: %v", err)
+			}
+			if !bytes.Equal(collateral.EnclaveIdentityBody, signedBody) {
+				t.Errorf("getQeIdentity() set EnclaveIdentityBody to %s, want %s", collateral.EnclaveIdentityBody, signedBody)
+			}
+			if diff := cmp.Diff(want, collateral.QeIdentity); diff != "" {
+				t.Errorf("getQeIdentity() set a QeIdentity that differs from the signed QE identity (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestGetQeIdentityMissingSignature(t *testing.T) {
+	signedBody, _ := signedResponseFields(t, enclaveIdentityPhrase, testdata.QeIdentityBody)
+	getter := &testcases.Getter{
+		Responses: map[string]testcases.HTTPResponse{
+			pcs.QeIdentityURL(): {Header: testcases.QeIdentityHeader, Body: []byte(fmt.Sprintf(`{"enclaveIdentity":%s}`, signedBody))},
+		},
+	}
+	wantErr := `"signature" field is missing in the response received`
+	if err := getQeIdentity(context.Background(), getter, &Collateral{}); err == nil || err.Error() != wantErr {
+		t.Errorf("getQeIdentity() = %v. Want error %v", err, wantErr)
 	}
 }
 
