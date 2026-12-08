@@ -196,6 +196,9 @@ type Options struct {
 	TrustedRoots *x509.CertPool
 	// DisableTcbStatusCheck set to true if the verifier should NOT check TCB status reported by Intel PCS.
 	DisableTcbStatusCheck bool
+	// CollateralUpdate selects which TCB Info and QE Identity Intel PCS returns: "standard" or "early".
+	// If empty, the update parameter is not sent and PCS returns its default, standard.
+	CollateralUpdate string
 
 	chain             *PCKCertificateChain
 	collateral        *Collateral
@@ -400,8 +403,11 @@ func getPckCrl(ctx context.Context, ca string, getter trust.HTTPSGetter, collate
 	return nil
 }
 
-func getTcbInfo(ctx context.Context, fmspc string, getter trust.HTTPSGetter, collateral *Collateral) error {
+func getTcbInfo(ctx context.Context, fmspc string, update string, getter trust.HTTPSGetter, collateral *Collateral) error {
 	tcbInfoURL := pcs.TcbInfoURL(fmspc)
+	if update != "" {
+		tcbInfoURL += "&update=" + update
+	}
 	logger.V(2).Info("Getting TCB Info: ", tcbInfoURL)
 	header, body, err := trust.GetWith(ctx, getter, tcbInfoURL)
 	if err != nil {
@@ -436,8 +442,11 @@ func getTcbInfo(ctx context.Context, fmspc string, getter trust.HTTPSGetter, col
 	return nil
 }
 
-func getQeIdentity(ctx context.Context, getter trust.HTTPSGetter, collateral *Collateral) error {
+func getQeIdentity(ctx context.Context, update string, getter trust.HTTPSGetter, collateral *Collateral) error {
 	qeIdentityURL := pcs.QeIdentityURL()
+	if update != "" {
+		qeIdentityURL += "?update=" + update
+	}
 	logger.V(2).Info("Getting QE Identity: ", qeIdentityURL)
 	header, body, err := trust.GetWith(ctx, getter, qeIdentityURL)
 	if err != nil {
@@ -497,19 +506,24 @@ func getRootCrl(ctx context.Context, getter trust.HTTPSGetter, collateral *Colla
 }
 
 func obtainCollateral(ctx context.Context, fmspc string, ca string, options *Options) (*Collateral, error) {
+	switch options.CollateralUpdate {
+	case "", "standard", "early":
+	default:
+		return nil, fmt.Errorf("unsupported collateral update %q, want \"standard\" or \"early\"", options.CollateralUpdate)
+	}
 	getter := options.Getter
 	if getter == nil {
 		getter = trust.DefaultHTTPSGetter()
 	}
 	collateral := &Collateral{}
 	logger.V(1).Info("Getting TCB Info API response from the Intel PCS")
-	if err := getTcbInfo(ctx, fmspc, getter, collateral); err != nil {
+	if err := getTcbInfo(ctx, fmspc, options.CollateralUpdate, getter, collateral); err != nil {
 		return nil, fmt.Errorf("unable to receive tcbInfo: %v", err)
 	}
 	logger.V(1).Info("Successfully received TCB Info API response from the Intel PCS")
 
 	logger.V(1).Info("Getting QE Identity API response from the Intel PCS")
-	if err := getQeIdentity(ctx, getter, collateral); err != nil {
+	if err := getQeIdentity(ctx, options.CollateralUpdate, getter, collateral); err != nil {
 		return nil, fmt.Errorf("unable to receive QeIdentity: %v", err)
 	}
 	logger.V(1).Info("Successfully received QE Identity API response from the Intel PCS")
