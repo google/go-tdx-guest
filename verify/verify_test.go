@@ -522,6 +522,10 @@ func TestGetTcbInfoDecodesSignedBody(t *testing.T) {
 			body: fmt.Sprintf(`{"TCBINFO":%s,"tcbInfo":%s,"signature":%s}`, otherTcbInfo, signedBody, signature),
 		},
 		{
+			name: "field_with_same_name_before_tcb_info",
+			body: fmt.Sprintf(`{"tcbInfo":%s,"tcbInfo":%s,"signature":%s}`, otherTcbInfo, signedBody, signature),
+		},
+		{
 			name: "signature_with_other_case",
 			body: fmt.Sprintf(`{"tcbInfo":%s,"signature":%s,"SIGNATURE":"00"}`, signedBody, signature),
 		},
@@ -563,8 +567,9 @@ func TestGetTcbInfoMissingSignature(t *testing.T) {
 }
 
 func TestGetQeIdentityDecodesSignedBody(t *testing.T) {
-	// otherQeIdentity differs from the QE identity of the sample response in every field that it sets.
-	const otherQeIdentity = `{"id":"other","isvprodid":65535,"tcbLevels":[]}`
+	// otherQeIdentity differs from the QE identity of the sample response in every field that it sets. Its TCB level
+	// sets advisoryIDs, which the TCB level of the sample response does not set.
+	const otherQeIdentity = `{"id":"other","isvprodid":65535,"tcbLevels":[{"advisoryIDs":["other"]}]}`
 	signedBody, signature := signedResponseFields(t, enclaveIdentityPhrase, testdata.QeIdentityBody)
 	// The signature of the response covers signedBody, so getQeIdentity must decode the QE identity from these bytes.
 	var want pcs.QeIdentity
@@ -590,6 +595,10 @@ func TestGetQeIdentityDecodesSignedBody(t *testing.T) {
 		{
 			name: "field_with_other_case_before_enclave_identity",
 			body: fmt.Sprintf(`{"ENCLAVEIDENTITY":%s,"enclaveIdentity":%s,"signature":%s}`, otherQeIdentity, signedBody, signature),
+		},
+		{
+			name: "field_with_same_name_before_enclave_identity",
+			body: fmt.Sprintf(`{"enclaveIdentity":%s,"enclaveIdentity":%s,"signature":%s}`, otherQeIdentity, signedBody, signature),
 		},
 		{
 			name: "signature_with_other_case",
