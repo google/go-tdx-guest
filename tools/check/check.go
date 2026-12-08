@@ -115,6 +115,7 @@ var (
 	timeout               = flag.Duration("timeout", defaultTimeout, "Duration to continue to retry failed HTTP requests.")
 	maxRetryDelay         = flag.Duration("max_retry_delay", defaultMaxRetryDelay, "Maximum Duration to wait between HTTP request retries.")
 	disableTcbStatusCheck = flag.Bool("disable_tcb_status_check", false, "If true, the check will NOT verify TCB status.")
+	collateralUpdate      = flag.String("collateral_update", "", "The Intel PCS update type for TCB Info and QE Identity: \"standard\" or \"early\". Uses the PCS default if unset.")
 	testLocalGetter       = flag.Bool("test_local_getter", false, "Use this flag only to test this CLI tool when network access is not available")
 
 	// Assign the values of the flags to the corresponding proto fields
@@ -436,6 +437,7 @@ func main() {
 		die(err)
 	}
 	sopts.DisableTcbStatusCheck = *disableTcbStatusCheck
+	sopts.CollateralUpdate = *collateralUpdate
 	logger.V(1).Info("Input parameters parsed successfully")
 
 	var getter trust.HTTPSGetter
