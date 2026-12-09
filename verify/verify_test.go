@@ -1459,6 +1459,177 @@ func TestDisableTcbStatusCheckOption(t *testing.T) {
 	}
 }
 
+func TestTcbInfoForFMSPC(t *testing.T) {
+	getter := testcases.TestGetter
+
+	quote, err := abi.QuoteToProto(testdata.RawQuote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain, err := ExtractChainFromQuote(quote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext, err := pcs.PckCertificateExtensions(chain.PCKCertificate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFMSPC := ext.FMSPC
+
+	collateral, err := obtainCollateral(context.Background(), wantFMSPC, platformIssuerID, &Options{Getter: getter})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcbInfo := collateral.TdxTcbInfo.TcbInfo
+	setTcbSvnValues(0, 0, &tcbInfo.TcbLevels[0].Tcb.TdxTcbcomponents, &tcbInfo.TcbLevels[0].Tcb.SgxTcbcomponents)
+
+	testCases := []struct {
+		name         string
+		tcbInfoTime  time.Time
+		cbReturn     *time.Time // nil means TcbInfoForFMSPC is nil
+		wantErr      error
+		wantCallback bool
+	}{
+		{
+			name:         "callback overrides expired TcbInfo with valid time",
+			tcbInfoTime:  futureTime,
+			cbReturn:     &currentTime,
+			wantErr:      nil,
+			wantCallback: true,
+		},
+		{
+			name:         "callback overrides valid TcbInfo with expired time",
+			tcbInfoTime:  currentTime,
+			cbReturn:     &futureTime,
+			wantErr:      ErrTcbInfoExpired,
+			wantCallback: true,
+		},
+		{
+			name:         "callback returns zero time falls back to valid TcbInfo",
+			tcbInfoTime:  currentTime,
+			cbReturn:     &time.Time{},
+			wantErr:      nil,
+			wantCallback: true,
+		},
+		{
+			name:         "callback returns zero time falls back to expired TcbInfo",
+			tcbInfoTime:  futureTime,
+			cbReturn:     &time.Time{},
+			wantErr:      ErrTcbInfoExpired,
+			wantCallback: true,
+		},
+		{
+			name:         "nil callback uses valid TcbInfo",
+			tcbInfoTime:  currentTime,
+			cbReturn:     nil,
+			wantErr:      nil,
+			wantCallback: false,
+		},
+		{
+			name:         "nil callback uses expired TcbInfo",
+			tcbInfoTime:  futureTime,
+			cbReturn:     nil,
+			wantErr:      ErrTcbInfoExpired,
+			wantCallback: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			makeTimeSet := func() (*TimeSet, *[]string) {
+				ts := testTimeSet(currentTime)
+				ts.TcbInfo = tc.tcbInfoTime
+				var gotFMSPCs []string
+				if tc.cbReturn != nil {
+					ret := *tc.cbReturn
+					ts.TcbInfoForFMSPC = func(fmspc string) time.Time {
+						gotFMSPCs = append(gotFMSPCs, fmspc)
+						return ret
+					}
+				}
+				return ts, &gotFMSPCs
+			}
+
+			t.Run("TdxQuote", func(t *testing.T) {
+				ts, gotFMSPCs := makeTimeSet()
+				opts := &Options{
+					CheckRevocations:      true,
+					GetCollateral:         true,
+					Getter:                getter,
+					Now:                   ts,
+					DisableTcbStatusCheck: true,
+				}
+				err := TdxQuote(quote, opts)
+				if tc.wantErr == nil {
+					if err != nil {
+						t.Errorf("TdxQuote() = %v, want nil", err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), tc.wantErr.Error()) {
+					t.Errorf("TdxQuote() = %v, want error containing %v", err, tc.wantErr)
+				}
+				if tc.wantCallback {
+					if len(*gotFMSPCs) == 0 {
+						t.Errorf("TcbInfoForFMSPC was not called, want call with %q", wantFMSPC)
+					}
+					for _, got := range *gotFMSPCs {
+						if got != wantFMSPC {
+							t.Errorf("TcbInfoForFMSPC called with %q, want %q", got, wantFMSPC)
+						}
+					}
+				}
+			})
+
+			t.Run("SupportedTcbLevelsFromCollateral", func(t *testing.T) {
+				ts, gotFMSPCs := makeTimeSet()
+				opts := &Options{
+					GetCollateral:     true,
+					Now:               ts,
+					chain:             chain,
+					collateral:        collateral,
+					pckCertExtensions: ext,
+				}
+				_, _, err := SupportedTcbLevelsFromCollateral(quote, opts)
+				if tc.wantErr == nil {
+					if err != nil {
+						t.Errorf("SupportedTcbLevelsFromCollateral() = %v, want nil", err)
+					}
+				} else if !errors.Is(err, tc.wantErr) {
+					t.Errorf("SupportedTcbLevelsFromCollateral() = %v, want %v", err, tc.wantErr)
+				}
+				if tc.wantCallback {
+					if len(*gotFMSPCs) == 0 {
+						t.Errorf("TcbInfoForFMSPC was not called, want call with %q", wantFMSPC)
+					}
+					for _, got := range *gotFMSPCs {
+						if got != wantFMSPC {
+							t.Errorf("TcbInfoForFMSPC called with %q, want %q", got, wantFMSPC)
+						}
+					}
+				}
+			})
+		})
+	}
+
+	t.Run("tcbInfoTime falls back to collateral FMSPC when pckCertExtensions is nil", func(t *testing.T) {
+		var gotFMSPC string
+		ts := testTimeSet(futureTime)
+		ts.TcbInfoForFMSPC = func(fmspc string) time.Time {
+			gotFMSPC = fmspc
+			return currentTime
+		}
+		opts := &Options{
+			Now:        ts,
+			collateral: collateral,
+		}
+		if got := tcbInfoTime(opts); !got.Equal(currentTime) {
+			t.Errorf("tcbInfoTime() = %v, want %v", got, currentTime)
+		}
+		if want := collateral.TdxTcbInfo.TcbInfo.Fmspc; gotFMSPC != want {
+			t.Errorf("TcbInfoForFMSPC called with %q, want %q", gotFMSPC, want)
+		}
+	})
+}
+
 func FuzzRawTdxQuote(f *testing.F) {
 	// Both sample quotes' PCK chains are valid on this date.
 	now := time.Date(2026, time.February, 3, 1, 0, 0, 0, time.UTC)
