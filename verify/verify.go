@@ -206,9 +206,29 @@ type Options struct {
 type TimeSet struct {
 	PckCertChain time.Time
 	TcbInfo      time.Time
-	QeIdentity   time.Time
-	PckCrl       time.Time
-	RootCaCrl    time.Time
+	// TcbInfoForFMSPC, if non-nil, returns the verification time for the TCB Info
+	// of the given FMSPC. If it returns a non-zero time, it overrides TcbInfo.
+	TcbInfoForFMSPC func(fmspc string) time.Time
+	QeIdentity      time.Time
+	PckCrl          time.Time
+	RootCaCrl       time.Time
+}
+
+func tcbInfoTime(options *Options) time.Time {
+	if options.Now.TcbInfoForFMSPC != nil {
+		var fmspc string
+		if options.pckCertExtensions != nil {
+			fmspc = options.pckCertExtensions.FMSPC
+		} else if options.collateral != nil {
+			fmspc = options.collateral.TdxTcbInfo.TcbInfo.Fmspc
+		}
+		if fmspc != "" {
+			if t := options.Now.TcbInfoForFMSPC(fmspc); !t.IsZero() {
+				return t
+			}
+		}
+	}
+	return options.Now.TcbInfo
 }
 
 func defaultTimeSet() *TimeSet {
@@ -531,21 +551,22 @@ func obtainCollateral(ctx context.Context, fmspc string, ca string, options *Opt
 
 func checkCollateralExpiration(collateral *Collateral, options *Options) error {
 	currentTime := options.Now
+	tcbNow := tcbInfoTime(options)
 
 	logger.V(1).Info("Checking expiration status of collaterals")
 	tcbInfo := collateral.TdxTcbInfo.TcbInfo
 	qeIdentity := collateral.QeIdentity.EnclaveIdentity
 
-	if currentTime.TcbInfo.After(tcbInfo.NextUpdate) {
+	if tcbNow.After(tcbInfo.NextUpdate) {
 		return ErrTcbInfoExpired
 	}
 	if currentTime.QeIdentity.After(qeIdentity.NextUpdate) {
 		return ErrQeIdentityExpired
 	}
-	if currentTime.TcbInfo.After(collateral.TcbInfoIssuerIntermediateCertificate.NotAfter) {
+	if tcbNow.After(collateral.TcbInfoIssuerIntermediateCertificate.NotAfter) {
 		return ErrTcbInfoSigningCertExpired
 	}
-	if currentTime.TcbInfo.After(collateral.TcbInfoIssuerRootCertificate.NotAfter) {
+	if tcbNow.After(collateral.TcbInfoIssuerRootCertificate.NotAfter) {
 		return ErrTcbInfoRootCertExpired
 	}
 	if currentTime.QeIdentity.After(collateral.QeIdentityIssuerRootCertificate.NotAfter) {
@@ -1453,7 +1474,7 @@ func verifyTCBinfo(options *Options) error {
 
 	logger.V(1).Info("Verifying TCB Info response")
 	if err := verifyResponse(tcbSigningPhrase, collateral.TcbInfoIssuerRootCertificate, collateral.TcbInfoIssuerIntermediateCertificate,
-		collateral.TcbInfoBody, signature, collateral.RootCaCrl, options, options.Now.TcbInfo); err != nil {
+		collateral.TcbInfoBody, signature, collateral.RootCaCrl, options, tcbInfoTime(options)); err != nil {
 		return fmt.Errorf("tcbInfo response verification failed: %v", err)
 	}
 
