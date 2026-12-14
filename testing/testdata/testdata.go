@@ -29,16 +29,6 @@ var RawQuote []byte
 //go:embed "quote_sample_v5.dat"
 var RawQuoteV5 []byte
 
-// RawQuoteDICE contains raw bytes of DICE quote. To be used only for testing
-//
-//go:embed "quote_sample_dice.dat"
-var RawQuoteDICE []byte
-
-// RawQuoteDICESpec contains raw bytes of a synthetic DICE quote for CBOR parsing tests. To be used only for testing
-//
-//go:embed "quote_sample_dice_spec.dat"
-var RawQuoteDICESpec []byte
-
 // RawQuoteCCEL contains raw bytes of a CCEL quote. Use only for testing.
 //
 //go:embed "ccel/cos-113-tdx-quote.dat"
