@@ -43,8 +43,7 @@ var (
 
 	// TCG DICE Extended Key Usage OIDs for attestation signing leaf certificates.
 	// TODO: Confirm whether finalized DICE leaf certificates use
-	// tcg-dice-kp-attestInit (.100.8) or tcg-dice-kp-attestLoc (.100.9, observed
-	// in the current sample quote) once the final sample quote is available.
+	// tcg-dice-kp-attestInit (.100.8) or tcg-dice-kp-attestLoc (.100.9).
 	oidTCGDICEKpAttestInit = asn1.ObjectIdentifier{2, 23, 133, 5, 4, 100, 8}
 	oidTCGDICEKpAttestLoc  = asn1.ObjectIdentifier{2, 23, 133, 5, 4, 100, 9}
 )

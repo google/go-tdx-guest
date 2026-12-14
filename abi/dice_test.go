@@ -88,10 +88,21 @@ func buildTestDiceQuoteCBOR(t *testing.T, protected map[any]any, unprotected map
 }
 
 func TestIsDiceQuoteBytes(t *testing.T) {
-	if !isDiceQuoteBytes(test.RawQuoteDICE) {
-		t.Errorf("isDiceQuoteBytes(RawQuoteDICE) = false, want true")
+	syntheticQuote := buildTestDiceQuoteCBOR(
+		t,
+		map[any]any{cose.HeaderLabelAlgorithm: cose.AlgorithmES384},
+		map[any]any{cose.HeaderLabelX5Bag: [][]byte{{0x30, 0x82, 0x01, 0x00}}},
+		map[any]any{
+			cwtClaimEatProfile: testEatProfileDEROID,
+			cwtClaimReportData: make([]byte, ReportDataSize),
+		},
+		make([]byte, diceSignatureSize),
+		true,
+	)
+	if !isDiceQuoteBytes(syntheticQuote) {
+		t.Errorf("isDiceQuoteBytes(synthetic Tag 61 quote) = false, want true")
 	}
-	if !isDiceQuoteBytes(test.RawQuoteDICE[2:]) {
+	if !isDiceQuoteBytes(syntheticQuote[2:]) {
 		t.Errorf("isDiceQuoteBytes(bare COSE_Sign1) = false, want true")
 	}
 	if isDiceQuoteBytes(test.RawQuote) {
@@ -103,10 +114,58 @@ func TestIsDiceQuoteBytes(t *testing.T) {
 }
 
 func TestParseAndEncodeDiceQuoteEnvelope(t *testing.T) {
-	validReportData := bytes.Repeat([]byte{0xab}, ReportDataSize)
-	validSig := bytes.Repeat([]byte{0xcd}, diceSignatureSize)
+	const (
+		testIssuer  = "Test DICE Issuer"
+		testSubject = "Test DICE Subject"
+	)
 
-	specStyleQuote := buildTestDiceQuoteCBOR(
+	validReportData := bytes.Repeat([]byte{0xab}, ReportDataSize)
+	altReportData := bytes.Repeat([]byte{0x12}, ReportDataSize)
+	validSig := bytes.Repeat([]byte{0xcd}, diceSignatureSize)
+	altSig := bytes.Repeat([]byte{0x34}, diceSignatureSize)
+	x5bagKeyID := []byte{0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f}
+	x5bagCerts := [][]byte{
+		{0x30, 0x82, 0x01, 0x01},
+		{0x30, 0x82, 0x01, 0x02},
+		{0x30, 0x82, 0x01, 0x03},
+	}
+
+	x5bagPayload, err := diceCBOREncMode.Marshal(map[any]any{
+		cwtClaimIss:        testIssuer,
+		cwtClaimSub:        testSubject,
+		cwtClaimEatProfile: diceEatProfileOID,
+		cwtClaimReportData: altReportData,
+	})
+	if err != nil {
+		t.Fatalf("failed to marshal x5bag test payload: %v", err)
+	}
+
+	cwtX5BagQuote := buildTestDiceQuoteCBOR(
+		t,
+		map[any]any{
+			cose.HeaderLabelAlgorithm: cose.AlgorithmES384,
+		},
+		map[any]any{
+			cose.HeaderLabelContentType: diceContentType,
+			cose.HeaderLabelKeyID:       x5bagKeyID,
+			cose.HeaderLabelX5Bag:       x5bagCerts,
+		},
+		x5bagPayload,
+		altSig,
+		true,
+	)
+
+	derOIDPayload, err := diceCBOREncMode.Marshal(map[any]any{
+		cwtClaimIss:        testIssuer,
+		cwtClaimSub:        testSubject,
+		cwtClaimEatProfile: testEatProfileDEROID,
+		cwtClaimReportData: validReportData,
+	})
+	if err != nil {
+		t.Fatalf("failed to marshal DER OID test payload: %v", err)
+	}
+
+	derOIDX5ChainQuote := buildTestDiceQuoteCBOR(
 		t,
 		map[any]any{
 			cose.HeaderLabelAlgorithm: cose.AlgorithmES384,
@@ -117,35 +176,13 @@ func TestParseAndEncodeDiceQuoteEnvelope(t *testing.T) {
 			cose.HeaderLabelKeyID:       []byte{0x01, 0x02, 0x03, 0x04},
 			cose.HeaderLabelX5Chain:     []byte{0x30, 0x82, 0x01, 0x00},
 		},
-		map[any]any{
-			cwtClaimIss:        "DICE Intel TDX TD Attestation",
-			cwtClaimSub:        "TEE Quote / Attestation Evidence",
-			cwtClaimEatProfile: testEatProfileDEROID,
-			cwtClaimReportData: validReportData,
-		},
+		derOIDPayload,
 		validSig,
 		true,
 	)
 
 	es384ProtectedHeader := []byte{0xa1, 0x01, 0x38, 0x22}
 	es384WithCritProtectedHeader := []byte{0xa2, 0x01, 0x38, 0x22, 0x02, 0x81, 0x01}
-	sampleKeyID := []byte{
-		0xd1, 0xcd, 0x15, 0xfc, 0xef, 0xb8, 0xe6, 0xbc, 0x28, 0xc6, 0xec, 0xc3,
-		0x68, 0x58, 0xe5, 0xdc, 0x9e, 0xc4, 0xd7, 0xbf, 0x99, 0xdd, 0x5f, 0x6f,
-		0x4f, 0x04, 0xbd, 0xc4, 0xda, 0x9f, 0x1c, 0x9c, 0xaa, 0x7e, 0x70, 0xf9,
-		0x30, 0x6a, 0x3c, 0xde, 0xa4, 0xb0, 0x5e, 0x4b, 0x8f, 0xa2, 0x18, 0xe5,
-	}
-	sampleReportData := []byte{
-		0xdb, 0x73, 0xd4, 0x44, 0x25, 0xd6, 0xb0, 0xe9, 0xc1, 0x04, 0xeb, 0xef,
-		0x4d, 0x0c, 0x08, 0x93, 0x2a, 0xe5, 0xf8, 0x8b, 0xf6, 0x98, 0x57, 0x6c,
-		0x3f, 0x97, 0xa8, 0x1d, 0x05, 0x2d, 0xb7, 0xe0, 0xa1, 0x8b, 0x25, 0xc6,
-		0x61, 0xd5, 0xaf, 0x23, 0xd9, 0x9a, 0x12, 0x26, 0xa6, 0x1a, 0xb9, 0xd0,
-		0x00, 0xb1, 0x5c, 0xf6, 0x4a, 0xb3, 0x62, 0x89, 0x4a, 0x0a, 0xa6, 0x50,
-		0x38, 0x5d, 0x30, 0xd9,
-	}
-	sampleSigPrefix := []byte{0x4d, 0x6a, 0x24, 0xe7, 0x56, 0x41, 0xab, 0x04}
-	specKeyID := []byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0x00}
-	specSigPrefix := []byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
 
 	tcs := []struct {
 		name                string
@@ -154,53 +191,42 @@ func TestParseAndEncodeDiceQuoteEnvelope(t *testing.T) {
 		wantKeyID           []byte
 		wantCertCount       int
 		wantFirstCertPrefix []byte
-		wantPayloadLen      int
+		wantPayload         []byte
 		wantReportData      []byte
 		wantSigPrefix       []byte
 		wantExactCBOR       bool
 	}{
 		{
-			name:                "sample dice quote",
-			rawQuote:            test.RawQuoteDICE,
+			name:                "CWT quote with multi-cert x5bag and text-string eat_profile",
+			rawQuote:            cwtX5BagQuote,
 			wantProtectedHeader: es384ProtectedHeader,
-			wantKeyID:           sampleKeyID,
-			wantCertCount:       9,
-			wantFirstCertPrefix: []byte{0x30, 0x82},
-			wantPayloadLen:      1051,
-			wantReportData:      sampleReportData,
-			wantSigPrefix:       sampleSigPrefix,
-		},
-		{
-			name:                "specification example dice quote",
-			rawQuote:            test.RawQuoteDICESpec,
-			wantProtectedHeader: es384ProtectedHeader,
-			wantKeyID:           specKeyID,
-			wantCertCount:       9,
-			wantFirstCertPrefix: []byte{0x01},
-			wantPayloadLen:      1873,
-			wantReportData:      make([]byte, ReportDataSize),
-			wantSigPrefix:       specSigPrefix,
+			wantKeyID:           x5bagKeyID,
+			wantCertCount:       len(x5bagCerts),
+			wantFirstCertPrefix: []byte{0x30, 0x82, 0x01, 0x01},
+			wantPayload:         x5bagPayload,
+			wantReportData:      altReportData,
+			wantSigPrefix:       altSig[:8],
 			wantExactCBOR:       true,
 		},
 		{
 			name:                "bare COSE_Sign1 without outer Tag 61",
-			rawQuote:            test.RawQuoteDICE[2:],
+			rawQuote:            cwtX5BagQuote[2:],
 			wantProtectedHeader: es384ProtectedHeader,
-			wantKeyID:           sampleKeyID,
-			wantCertCount:       9,
-			wantFirstCertPrefix: []byte{0x30, 0x82},
-			wantPayloadLen:      1051,
-			wantReportData:      sampleReportData,
-			wantSigPrefix:       sampleSigPrefix,
+			wantKeyID:           x5bagKeyID,
+			wantCertCount:       len(x5bagCerts),
+			wantFirstCertPrefix: []byte{0x30, 0x82, 0x01, 0x01},
+			wantPayload:         x5bagPayload,
+			wantReportData:      altReportData,
+			wantSigPrefix:       altSig[:8],
 		},
 		{
-			name:                "spec style quote with DER OID eat_profile, crit, and single-cert x5chain",
-			rawQuote:            specStyleQuote,
+			name:                "CWT quote with DER OID eat_profile, crit, and single-cert x5chain",
+			rawQuote:            derOIDX5ChainQuote,
 			wantProtectedHeader: es384WithCritProtectedHeader,
 			wantKeyID:           []byte{0x01, 0x02, 0x03, 0x04},
 			wantCertCount:       1,
 			wantFirstCertPrefix: []byte{0x30, 0x82, 0x01, 0x00},
-			wantPayloadLen:      150,
+			wantPayload:         derOIDPayload,
 			wantReportData:      validReportData,
 			wantSigPrefix:       validSig[:8],
 		},
@@ -233,14 +259,14 @@ func TestParseAndEncodeDiceQuoteEnvelope(t *testing.T) {
 			if !bytes.HasPrefix(quote.GetCertChain()[0], tc.wantFirstCertPrefix) {
 				t.Errorf("quote.GetCertChain()[0] prefix = %x, want prefix %x", quote.GetCertChain()[0], tc.wantFirstCertPrefix)
 			}
-			if len(quote.GetRawPayload()) != tc.wantPayloadLen {
-				t.Errorf("len(quote.GetRawPayload()) = %d, want %d", len(quote.GetRawPayload()), tc.wantPayloadLen)
+			if !bytes.Equal(quote.GetRawPayload(), tc.wantPayload) {
+				t.Errorf("quote.GetRawPayload() = %x, want %x", quote.GetRawPayload(), tc.wantPayload)
 			}
-			if quote.GetIssuer() != "DICE Intel TDX TD Attestation" {
-				t.Errorf("quote.GetIssuer() = %q, want %q", quote.GetIssuer(), "DICE Intel TDX TD Attestation")
+			if quote.GetIssuer() != testIssuer {
+				t.Errorf("quote.GetIssuer() = %q, want %q", quote.GetIssuer(), testIssuer)
 			}
-			if quote.GetSubject() != "TEE Quote / Attestation Evidence" {
-				t.Errorf("quote.GetSubject() = %q, want %q", quote.GetSubject(), "TEE Quote / Attestation Evidence")
+			if quote.GetSubject() != testSubject {
+				t.Errorf("quote.GetSubject() = %q, want %q", quote.GetSubject(), testSubject)
 			}
 			if quote.GetEatProfile() != diceEatProfileOID {
 				t.Errorf("quote.GetEatProfile() = %q, want %q", quote.GetEatProfile(), diceEatProfileOID)
@@ -274,9 +300,26 @@ func TestParseAndEncodeDiceQuoteEnvelope(t *testing.T) {
 }
 
 func TestCheckAndEncodeDiceQuoteEnvelopeNegative(t *testing.T) {
-	baseQuote, err := DiceQuoteToProto(test.RawQuoteDICE)
+	baseRaw := buildTestDiceQuoteCBOR(
+		t,
+		map[any]any{cose.HeaderLabelAlgorithm: cose.AlgorithmES384},
+		map[any]any{
+			cose.HeaderLabelContentType: diceContentType,
+			cose.HeaderLabelKeyID:       []byte{0x01, 0x02, 0x03, 0x04},
+			cose.HeaderLabelX5Bag:       [][]byte{{0x30, 0x82, 0x01, 0x00}},
+		},
+		map[any]any{
+			cwtClaimIss:        "Test DICE Issuer",
+			cwtClaimSub:        "Test DICE Subject",
+			cwtClaimEatProfile: testEatProfileDEROID,
+			cwtClaimReportData: bytes.Repeat([]byte{0xab}, ReportDataSize),
+		},
+		bytes.Repeat([]byte{0xcd}, diceSignatureSize),
+		true,
+	)
+	baseQuote, err := DiceQuoteToProto(baseRaw)
 	if err != nil {
-		t.Fatalf("DiceQuoteToProto(RawQuoteDICE) failed: %v", err)
+		t.Fatalf("DiceQuoteToProto(synthetic base quote) failed: %v", err)
 	}
 
 	mutate := func(fn func(*pb.DiceQuote)) *pb.DiceQuote {
@@ -446,6 +489,7 @@ func TestDiceQuoteToProtoNegative(t *testing.T) {
 		cwtClaimReportData: make([]byte, ReportDataSize),
 	}
 	validSig := make([]byte, diceSignatureSize)
+	validQuote := buildTestDiceQuoteCBOR(t, validProtected, validUnprotected, validPayload, validSig, true)
 
 	tcs := []struct {
 		name       string
@@ -460,12 +504,12 @@ func TestDiceQuoteToProtoNegative(t *testing.T) {
 		},
 		{
 			name:       "truncated CBOR",
-			raw:        test.RawQuoteDICE[:64],
+			raw:        validQuote[:len(validQuote)/2],
 			wantErrSub: "parsing DICE quote CBOR failed",
 		},
 		{
 			name:       "trailing bytes after CBOR root",
-			raw:        append(append([]byte{}, test.RawQuoteDICE...), 0x00),
+			raw:        append(append([]byte{}, validQuote...), 0x00),
 			wantErrSub: "parsing DICE quote CBOR failed",
 		},
 		{

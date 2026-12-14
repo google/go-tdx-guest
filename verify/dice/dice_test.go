@@ -33,7 +33,6 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/google/go-tdx-guest/abi"
 	pb "github.com/google/go-tdx-guest/proto/tdx"
-	"github.com/google/go-tdx-guest/testing/testdata"
 	"github.com/veraison/go-cose"
 	"google.golang.org/protobuf/proto"
 )
@@ -46,9 +45,6 @@ const (
 	expectedDiceRootCN     = "DCP DICE Global Root CA"
 	expectedDiceRootSHA256 = "8031cd5e07d49be7f308900ef1775145cde8d264d385450038f2e82904d5c907"
 
-	// Expected byte size of the embedded sample quote (testing/testdata/quote_sample_dice.dat).
-	expectedDiceQuoteSampleSize = 9107
-
 	testEatProfileOID = "2.16.840.1.113741.1.16.1"
 	testDiceIssuer    = "Test DICE Issuer"
 	testDiceSubject   = "Test DICE Subject"
@@ -57,10 +53,6 @@ const (
 var (
 	// DER-encoded OID bytes (without tag/length) for "2.16.840.1.113741.1.16.1".
 	testEatProfileDEROID = []byte{0x60, 0x86, 0x48, 0x01, 0x86, 0xf8, 0x4d, 0x01, 0x10, 0x01}
-
-	// Reference time inside the validity window of all 9 certificates in RawQuoteDICE
-	// (IDevID NotBefore is 2026-08-02T00:00:00Z; earliest NotAfter is 2048-08-24T23:59:59Z).
-	realSampleValidTime = time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 
 	oidTestUnknownCritical = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 55555, 1, 1}
 	oidTestOtherEKU        = asn1.ObjectIdentifier{2, 23, 133, 5, 4, 100, 12}
@@ -100,111 +92,6 @@ func TestTrustedDiceRootCertificate(t *testing.T) {
 	actualHex := hex.EncodeToString(hash[:])
 	if actualHex != expectedDiceRootSHA256 {
 		t.Errorf("fingerprint = %s, want %s", actualHex, expectedDiceRootSHA256)
-	}
-}
-
-func TestRawQuoteDICE(t *testing.T) {
-	if len(testdata.RawQuoteDICE) == 0 {
-		t.Fatalf("RawQuoteDICE is empty")
-	}
-	if len(testdata.RawQuoteDICE) != expectedDiceQuoteSampleSize {
-		t.Errorf("len(RawQuoteDICE) = %d, want %d", len(testdata.RawQuoteDICE), expectedDiceQuoteSampleSize)
-	}
-
-	// Verify the leading CBOR tags of the CWT/COSE_Sign1 quote:
-	// - Tag 61 (0xd8, 0x3d): CBOR Web Token (CWT), defined in RFC 8392 Section 6
-	//   (https://datatracker.ietf.org/doc/html/rfc8392#section-6).
-	// - Tag 18 (0xd2): COSE_Sign1 Single Signer Data Object, defined in RFC 9052 Section 2 Table 1
-	//   (https://datatracker.ietf.org/doc/html/rfc9052#section-2).
-	// - CBOR tag numbers list: https://www.iana.org/assignments/cbor-tags/cbor-tags.xhtml
-	// - Binary encoding (0xd8 0x3d = 0xc0+24 followed by 61; 0xd2 = 0xc0+18): defined in
-	//   RFC 8949 Section 3 (https://datatracker.ietf.org/doc/html/rfc8949#section-3).
-	if testdata.RawQuoteDICE[0] != 0xd8 || testdata.RawQuoteDICE[1] != 0x3d {
-		t.Errorf("expected Tag 61 (0xd83d), got %x %x", testdata.RawQuoteDICE[0], testdata.RawQuoteDICE[1])
-	}
-	if testdata.RawQuoteDICE[2] != 0xd2 {
-		t.Errorf("expected Tag 18 (0xd2), got %x", testdata.RawQuoteDICE[2])
-	}
-}
-
-func TestVerifyQuoteRealSample(t *testing.T) {
-	quote, err := abi.DiceQuoteToProto(testdata.RawQuoteDICE)
-	if err != nil {
-		t.Fatalf("abi.DiceQuoteToProto(RawQuoteDICE) failed: %v", err)
-	}
-	opts := &Options{
-		Now: realSampleValidTime,
-	}
-
-	if err := VerifyQuote(quote, opts); err != nil {
-		t.Fatalf("VerifyQuote(RawQuoteDICE) failed: %v", err)
-	}
-
-	// Reordering x5bag certificates should still verify cleanly.
-	reordered := proto.Clone(quote).(*pb.DiceQuote)
-	for i, j := 0, len(reordered.CertChain)-1; i < j; i, j = i+1, j-1 {
-		reordered.CertChain[i], reordered.CertChain[j] = reordered.CertChain[j], reordered.CertChain[i]
-	}
-	if err := VerifyQuote(reordered, opts); err != nil {
-		t.Fatalf("VerifyQuote(reordered RawQuoteDICE) failed: %v", err)
-	}
-
-	// Tampering with parsed payload fields while keeping RawPayload and Signature
-	// intact must fail verification.
-	tamperedReportData := proto.Clone(quote).(*pb.DiceQuote)
-	tamperedReportData.TdQuoteBody.ReportData[0] ^= 0xff
-	if err := VerifyQuote(tamperedReportData, opts); err == nil {
-		t.Errorf("VerifyQuote with tampered ReportData succeeded, want error")
-	}
-
-	tamperedIssuer := proto.Clone(quote).(*pb.DiceQuote)
-	tamperedIssuer.Issuer = "Forged Issuer"
-	if err := VerifyQuote(tamperedIssuer, opts); err == nil {
-		t.Errorf("VerifyQuote with tampered Issuer succeeded, want error")
-	}
-
-	tamperedSubject := proto.Clone(quote).(*pb.DiceQuote)
-	tamperedSubject.Subject = "Forged Subject"
-	if err := VerifyQuote(tamperedSubject, opts); err == nil {
-		t.Errorf("VerifyQuote with tampered Subject succeeded, want error")
-	}
-
-	// Tampering with payload, signature, or protected header must fail verification.
-	tamperedPayload := proto.Clone(quote).(*pb.DiceQuote)
-	tamperedPayload.RawPayload[len(tamperedPayload.RawPayload)-1] ^= 0xff
-	if err := VerifyQuote(tamperedPayload, opts); !errors.Is(err, ErrSignatureInvalid) {
-		t.Errorf("tampered payload error = %v, want %v", err, ErrSignatureInvalid)
-	}
-
-	tamperedSig := proto.Clone(quote).(*pb.DiceQuote)
-	tamperedSig.Signature[0] ^= 0xff
-	if err := VerifyQuote(tamperedSig, opts); !errors.Is(err, ErrSignatureInvalid) {
-		t.Errorf("tampered signature error = %v, want %v", err, ErrSignatureInvalid)
-	}
-
-	tamperedProtected := proto.Clone(quote).(*pb.DiceQuote)
-	altProtected, err := cbor.Marshal(map[any]any{
-		cose.HeaderLabelAlgorithm: cose.AlgorithmES384,
-		cose.HeaderLabelCritical:  []any{cose.HeaderLabelAlgorithm},
-	})
-	if err != nil {
-		t.Fatalf("failed to marshal alternate protected header: %v", err)
-	}
-	tamperedProtected.ProtectedHeader = altProtected
-	if err := VerifyQuote(tamperedProtected, opts); !errors.Is(err, ErrSignatureInvalid) {
-		t.Errorf("tampered protected header error = %v, want %v", err, ErrSignatureInvalid)
-	}
-
-	// Expired reference time must fail chain verification.
-	expiredOpts := &Options{Now: time.Date(2060, 1, 1, 0, 0, 0, 0, time.UTC)}
-	if err := VerifyQuote(quote, expiredOpts); !errors.Is(err, ErrCertChainVerify) {
-		t.Errorf("expired Now error = %v, want %v", err, ErrCertChainVerify)
-	}
-
-	// Not-yet-valid reference time must fail chain verification.
-	earlyOpts := &Options{Now: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)}
-	if err := VerifyQuote(quote, earlyOpts); !errors.Is(err, ErrCertChainVerify) {
-		t.Errorf("early Now error = %v, want %v", err, ErrCertChainVerify)
 	}
 }
 
@@ -322,8 +209,8 @@ func newSyntheticDiceFixture(t *testing.T, leafEKU asn1.ObjectIdentifier) *synth
 	}
 	rootCert, rootDER := createTestCert(t, rootTmpl, nil, &rootKey.PublicKey, rootKey)
 
-	// Build 7 intermediate CAs to mirror the 9-certificate DICE chain hierarchy,
-	// including critical DICE MultiTcbInfo and CMW extensions.
+	// Build multi-level intermediate CAs including critical DICE MultiTcbInfo
+	// and CMW extensions.
 	intermCerts := make([]*x509.Certificate, 0, 7)
 	intermKeys := make([]*ecdsa.PrivateKey, 0, 7)
 	intermDERs := make([][]byte, 0, 7)
@@ -433,10 +320,21 @@ func newSyntheticDiceFixture(t *testing.T, leafEKU asn1.ObjectIdentifier) *synth
 }
 
 func TestVerifyQuoteSyntheticPositive(t *testing.T) {
-	t.Run("attestLoc EKU with unordered 9-cert bag", func(t *testing.T) {
+	t.Run("attestLoc EKU with unordered cert bag", func(t *testing.T) {
 		fx := newSyntheticDiceFixture(t, oidTCGDICEKpAttestLoc)
 		if err := VerifyQuote(fx.quote, &Options{TrustedRoots: fx.trustedRoots, Now: fx.now}); err != nil {
 			t.Fatalf("VerifyQuote failed: %v", err)
+		}
+	})
+
+	t.Run("reordered x5bag certificates still verify", func(t *testing.T) {
+		fx := newSyntheticDiceFixture(t, oidTCGDICEKpAttestLoc)
+		reordered := proto.Clone(fx.quote).(*pb.DiceQuote)
+		for i, j := 0, len(reordered.CertChain)-1; i < j; i, j = i+1, j-1 {
+			reordered.CertChain[i], reordered.CertChain[j] = reordered.CertChain[j], reordered.CertChain[i]
+		}
+		if err := VerifyQuote(reordered, &Options{TrustedRoots: fx.trustedRoots, Now: fx.now}); err != nil {
+			t.Fatalf("VerifyQuote(reordered) failed: %v", err)
 		}
 	})
 
@@ -522,6 +420,84 @@ func TestVerifyQuoteNegative(t *testing.T) {
 	t.Run("invalid quote envelope delegated to abi", func(t *testing.T) {
 		if err := VerifyQuote(nil, validOpts); err == nil {
 			t.Errorf("VerifyQuote(nil) succeeded, want error")
+		}
+	})
+
+	t.Run("tampered parsed ReportData rejected", func(t *testing.T) {
+		q := proto.Clone(fx.quote).(*pb.DiceQuote)
+		q.TdQuoteBody.ReportData[0] ^= 0xff
+		if err := VerifyQuote(q, validOpts); err == nil {
+			t.Errorf("VerifyQuote with tampered ReportData succeeded, want error")
+		}
+	})
+
+	t.Run("tampered parsed Issuer rejected", func(t *testing.T) {
+		q := proto.Clone(fx.quote).(*pb.DiceQuote)
+		q.Issuer = "Forged Issuer"
+		if err := VerifyQuote(q, validOpts); err == nil {
+			t.Errorf("VerifyQuote with tampered Issuer succeeded, want error")
+		}
+	})
+
+	t.Run("tampered parsed Subject rejected", func(t *testing.T) {
+		q := proto.Clone(fx.quote).(*pb.DiceQuote)
+		q.Subject = "Forged Subject"
+		if err := VerifyQuote(q, validOpts); err == nil {
+			t.Errorf("VerifyQuote with tampered Subject succeeded, want error")
+		}
+	})
+
+	t.Run("tampered RawPayload fails signature verification", func(t *testing.T) {
+		altPayload, err := cbor.Marshal(map[any]any{
+			1:    testDiceIssuer,
+			2:    testDiceSubject,
+			265:  testEatProfileDEROID,
+			-212: make([]byte, abi.ReportDataSize),
+			999:  "tampered",
+		})
+		if err != nil {
+			t.Fatalf("failed to marshal tampered payload: %v", err)
+		}
+		q := proto.Clone(fx.quote).(*pb.DiceQuote)
+		q.RawPayload = altPayload
+		if err := VerifyQuote(q, validOpts); !errors.Is(err, ErrSignatureInvalid) {
+			t.Errorf("got %v, want %v", err, ErrSignatureInvalid)
+		}
+	})
+
+	t.Run("tampered signature fails signature verification", func(t *testing.T) {
+		q := proto.Clone(fx.quote).(*pb.DiceQuote)
+		q.Signature[0] ^= 0xff
+		if err := VerifyQuote(q, validOpts); !errors.Is(err, ErrSignatureInvalid) {
+			t.Errorf("got %v, want %v", err, ErrSignatureInvalid)
+		}
+	})
+
+	t.Run("tampered protected header fails signature verification", func(t *testing.T) {
+		altProtected, err := cbor.Marshal(map[any]any{
+			cose.HeaderLabelAlgorithm: cose.AlgorithmES384,
+		})
+		if err != nil {
+			t.Fatalf("failed to marshal alternate protected header: %v", err)
+		}
+		q := proto.Clone(fx.quote).(*pb.DiceQuote)
+		q.ProtectedHeader = altProtected
+		if err := VerifyQuote(q, validOpts); !errors.Is(err, ErrSignatureInvalid) {
+			t.Errorf("got %v, want %v", err, ErrSignatureInvalid)
+		}
+	})
+
+	t.Run("expired Now fails chain verification", func(t *testing.T) {
+		expiredOpts := &Options{TrustedRoots: fx.trustedRoots, Now: fx.now.Add(48 * time.Hour)}
+		if err := VerifyQuote(fx.quote, expiredOpts); !errors.Is(err, ErrCertChainVerify) {
+			t.Errorf("got %v, want %v", err, ErrCertChainVerify)
+		}
+	})
+
+	t.Run("not-yet-valid Now fails chain verification", func(t *testing.T) {
+		earlyOpts := &Options{TrustedRoots: fx.trustedRoots, Now: fx.now.Add(-48 * time.Hour)}
+		if err := VerifyQuote(fx.quote, earlyOpts); !errors.Is(err, ErrCertChainVerify) {
+			t.Errorf("got %v, want %v", err, ErrCertChainVerify)
 		}
 	})
 

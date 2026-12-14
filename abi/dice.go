@@ -399,7 +399,7 @@ func parseDiceCWTPayload(rawPayload []byte) (string, string, string, []byte, err
 		}
 		eatProfile = oidStr
 	case string:
-		// TODO: Remove string fallback once temporary sample quote compatibility is no longer needed.
+		// TODO: Confirm whether text-string eat_profile encoding needs to remain supported.
 		eatProfile = v
 	default:
 		return "", "", "", nil, fmt.Errorf("%w: claim %d must be a byte string or text string", errDiceEatProfileInvalid, cwtClaimEatProfile)
