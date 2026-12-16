@@ -40,6 +40,7 @@ import (
 	"github.com/google/go-tdx-guest/pcs"
 	ccpb "github.com/google/go-tdx-guest/proto/checkconfig"
 	pb "github.com/google/go-tdx-guest/proto/tdx"
+	"github.com/google/go-tdx-guest/verify/internal/crlutil"
 	"github.com/google/go-tdx-guest/verify/trust"
 	"github.com/google/logger"
 	"go.uber.org/multierr"
@@ -354,14 +355,6 @@ func headerToIssuerChain(header map[string][]string, phrase string) (*x509.Certi
 	return intermediateCert, rootCert, nil
 }
 
-func bodyToCrl(body []byte) (*x509.RevocationList, error) {
-	crl, err := x509.ParseRevocationList(body)
-	if err != nil {
-		return nil, fmt.Errorf("unable to parse DER bytes of CRL: %v", err)
-	}
-	return crl, nil
-}
-
 func bodyToRawMessage(name string, body []byte) ([]byte, error) {
 	if len(body) == 0 {
 		return nil, fmt.Errorf("%q is empty", name)
@@ -392,7 +385,7 @@ func getPckCrl(ctx context.Context, ca string, getter trust.HTTPSGetter, collate
 	collateral.PckCrlIssuerIntermediateCertificate = pckCrlIntermediateCert
 	collateral.PckCrlIssuerRootCertificate = pckCrlRootCert
 
-	crl, err := bodyToCrl(body)
+	crl, err := crlutil.Parse(body)
 	if err != nil {
 		return CRLUnavailableErr{multierr.Append(err, errors.New("could not fetch PCK CRL"))}
 	}
@@ -477,23 +470,12 @@ func getRootCrl(ctx context.Context, getter trust.HTTPSGetter, collateral *Colla
 		return ErrEmptyRootCRLUrl
 	}
 	logger.V(2).Info("Getting Root CA CRL: ", rootCrlURL)
-	var errs error
-	for i := range rootCrlURL {
-		_, body, err := trust.GetWith(ctx, getter, rootCrlURL[i])
-		if err != nil {
-			errs = multierr.Append(errs, err)
-			continue
-		}
-		crl, err := bodyToCrl(body)
-		if err != nil {
-			errs = multierr.Append(errs, err)
-			continue
-		}
-		collateral.RootCaCrl = crl
-		return nil
+	crl, err := crlutil.Fetch(ctx, getter, rootCrlURL)
+	if err != nil {
+		return CRLUnavailableErr{multierr.Append(err, errors.New("could not fetch root CRL"))}
 	}
-
-	return CRLUnavailableErr{multierr.Append(errs, errors.New("could not fetch root CRL"))}
+	collateral.RootCaCrl = crl
+	return nil
 }
 
 func obtainCollateral(ctx context.Context, fmspc string, ca string, options *Options) (*Collateral, error) {
@@ -764,12 +746,8 @@ func validateCRL(crl *x509.RevocationList, trustedCertificate *x509.Certificate)
 	}
 
 	logger.V(2).Info("CRL issuer's name found: ", crl.Issuer.String())
-	if crl.Issuer.String() != trustedCertificate.Subject.String() {
-		return fmt.Errorf("CRL issuer's name %q does not match with expected name %q", crl.Issuer.String(), trustedCertificate.Subject.String())
-	}
-
-	if err := crl.CheckSignatureFrom(trustedCertificate); err != nil {
-		return fmt.Errorf("CRL signature verification failed using trusted certificate: %v", err)
+	if err := crlutil.Verify(crl, trustedCertificate); err != nil {
+		return fmt.Errorf("CRL verification failed using trusted certificate: %v", err)
 	}
 	logger.V(1).Info("CRL signature verified using trusted certificate")
 
@@ -865,20 +843,24 @@ func verifyPCKCertificationChain(options *Options) error {
 			}
 			logger.V(1).Info("PCK CRL verified successfully")
 
-			if collateral.PckCrl.Issuer.String() != pckCert.Issuer.String() {
+			if !crlutil.EqualNames(collateral.PckCrl.RawIssuer, pckCert.RawIssuer) {
 				return fmt.Errorf("issuer's name(%q) in PCK CRL does not match with PCK Leaf Certificate's issuer name(%q)", collateral.PckCrl.Issuer.String(), pckCert.Issuer.String())
 			}
-			for _, bad := range collateral.RootCaCrl.RevokedCertificates {
-				if intermediateCert.SerialNumber.Cmp(bad.SerialNumber) == 0 {
-					return fmt.Errorf("intermediate certificate in PCK certificate chain was revoked at %v", bad.RevocationTime)
-				}
+			bad, err := crlutil.FindRevoked(intermediateCert, collateral.RootCaCrl)
+			if err != nil {
+				return fmt.Errorf("failed to check intermediate certificate revocation: %v", err)
+			}
+			if bad != nil {
+				return fmt.Errorf("intermediate certificate in PCK certificate chain was revoked at %v", bad.RevocationTime)
 			}
 			logger.V(1).Info("Intermediate Certificate is not revoked by Root CA CRL")
 
-			for _, bad := range collateral.PckCrl.RevokedCertificates {
-				if pckCert.SerialNumber.Cmp(bad.SerialNumber) == 0 {
-					return fmt.Errorf("PCK Leaf certificate in PCK certificate chain was revoked at %v", bad.RevocationTime)
-				}
+			bad, err = crlutil.FindRevoked(pckCert, collateral.PckCrl)
+			if err != nil {
+				return fmt.Errorf("failed to check PCK Leaf certificate revocation: %v", err)
+			}
+			if bad != nil {
+				return fmt.Errorf("PCK Leaf certificate in PCK certificate chain was revoked at %v", bad.RevocationTime)
 			}
 			logger.V(1).Info("PCK Leaf Certificate is not revoked by PCK CRL")
 		} else {
@@ -1419,10 +1401,12 @@ func verifyResponse(signingPhrase string, rootCertificate *x509.Certificate, sig
 			}
 			logger.V(1).Info("Root CA CRL verified successfully using root certificate in the issuer's chain")
 
-			for _, bad := range crl.RevokedCertificates {
-				if signingCertificate.SerialNumber.Cmp(bad.SerialNumber) == 0 {
-					return fmt.Errorf("signing certificate was revoked at %v", bad.RevocationTime)
-				}
+			bad, err := crlutil.FindRevoked(signingCertificate, crl)
+			if err != nil {
+				return fmt.Errorf("failed to check signing certificate revocation: %v", err)
+			}
+			if bad != nil {
+				return fmt.Errorf("signing certificate was revoked at %v", bad.RevocationTime)
 			}
 			logger.V(1).Info("Root certificate is not revoked by the signing certificate")
 		} else {
