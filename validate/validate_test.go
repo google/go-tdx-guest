@@ -15,6 +15,7 @@
 package validate
 
 import (
+	"encoding/binary"
 	"strings"
 	"testing"
 
@@ -649,4 +650,108 @@ func TestTdxQuote(t *testing.T) {
 			t.Errorf("%s: TdxQuote() errored unexpectedly. Got '%v', want '%s'", tc.name, err, tc.wantErr)
 		}
 	}
+}
+
+// optionsFromQuote returns an Options that matches every checked field of quote.
+func optionsFromQuote(tb testing.TB, quote any) *Options {
+	tb.Helper()
+	type quoteBody interface {
+		GetTeeTcbSvn() []byte
+		GetMrSeam() []byte
+		GetTdAttributes() []byte
+		GetXfam() []byte
+		GetMrTd() []byte
+		GetMrConfigId() []byte
+		GetMrOwner() []byte
+		GetMrOwnerConfig() []byte
+		GetRtmrs() [][]byte
+		GetReportData() []byte
+	}
+	var header *pb.Header
+	var body quoteBody
+	var minTeeTcbSvn2, mrServiceTd []byte
+	switch q := quote.(type) {
+	case *pb.QuoteV4:
+		header, body = q.GetHeader(), q.GetTdQuoteBody()
+	case *pb.QuoteV5:
+		b := q.GetTdQuoteBodyDescriptor().GetTdQuoteBodyV5()
+		header, body = q.GetHeader(), b
+		minTeeTcbSvn2, mrServiceTd = b.GetTeeTcbSvn2(), b.GetMrServiceTd()
+	default:
+		tb.Fatalf("optionsFromQuote(%T): unsupported quote type", quote)
+		return nil
+	}
+	return &Options{
+		HeaderOptions: HeaderOptions{
+			MinimumQeSvn:  binary.LittleEndian.Uint16(header.GetQeSvn()),
+			MinimumPceSvn: binary.LittleEndian.Uint16(header.GetPceSvn()),
+			QeVendorID:    header.GetQeVendorId(),
+		},
+		TdQuoteBodyOptions: TdQuoteBodyOptions{
+			MinimumTeeTcbSvn:        body.GetTeeTcbSvn(),
+			MinimumTeeTcbSvn2:       minTeeTcbSvn2,
+			MrSeam:                  body.GetMrSeam(),
+			TdAttributes:            body.GetTdAttributes(),
+			Xfam:                    body.GetXfam(),
+			MrTd:                    body.GetMrTd(),
+			MrConfigID:              body.GetMrConfigId(),
+			MrOwner:                 body.GetMrOwner(),
+			MrOwnerConfig:           body.GetMrOwnerConfig(),
+			MrServiceTd:             mrServiceTd,
+			Rtmrs:                   body.GetRtmrs(),
+			ReportData:              body.GetReportData(),
+			AnyMrTd:                 [][]byte{body.GetMrTd()},
+			EnableTdDebugCheck:      true,
+			EnableTdMigratableCheck: true,
+		},
+	}
+}
+
+func FuzzRawTdxQuote(f *testing.F) {
+	policies := []*Options{
+		// Separate header SVN minimums reach QE and PCE rejections without short-circuiting seed policies.
+		{HeaderOptions: HeaderOptions{MinimumQeSvn: 1}},
+		{HeaderOptions: HeaderOptions{MinimumPceSvn: 1}},
+	}
+	for _, seed := range [][]byte{testdata.RawQuote, testdata.RawQuoteV5} {
+		quote, err := abi.QuoteToProto(seed)
+		if err != nil {
+			f.Fatalf("abi.QuoteToProto() failed on seed: %v", err)
+		}
+		opts := optionsFromQuote(f, quote)
+		if err := RawTdxQuote(seed, opts); err != nil {
+			f.Fatalf("RawTdxQuote() failed on seed: %v", err)
+		}
+		policies = append(policies, opts)
+		f.Add(seed)
+	}
+	f.Add(testdata.RawQuoteCCEL)
+	f.Add([]byte{})
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		emptyErr := RawTdxQuote(data, &Options{})
+		quote, err := abi.QuoteToProto(data)
+		if err != nil {
+			return
+		}
+		for _, opts := range policies {
+			if err := TdxQuote(quote, opts); err != nil {
+				continue
+			}
+			// Any quote accepted under a policy must also pass with empty options.
+			if emptyErr != nil {
+				t.Errorf("RawTdxQuote(empty) = %v for quote accepted by policy, want nil", emptyErr)
+			}
+		}
+		if emptyErr != nil {
+			return
+		}
+		// A quote accepted with empty options must also pass against its own fields.
+		opts := optionsFromQuote(t, quote)
+		opts.TdQuoteBodyOptions.EnableTdDebugCheck = false
+		opts.TdQuoteBodyOptions.EnableTdMigratableCheck = false
+		if err := TdxQuote(quote, opts); err != nil {
+			t.Errorf("TdxQuote(self) = %v, want nil", err)
+		}
+	})
 }

@@ -20,6 +20,8 @@ jobs:
             target: FuzzQuoteToAbiBytes
           - pkg: ./pcs
             target: FuzzPckCertificateExtensions
+          - pkg: ./validate
+            target: FuzzRawTdxQuote
           - pkg: ./verify
             target: FuzzRawTdxQuote
     name: 'Fuzz ${{ matrix.target }}'
