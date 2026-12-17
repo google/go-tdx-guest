@@ -14,15 +14,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - pkg: ./abi
+          - pkg: abi
             target: FuzzQuoteToProto
-          - pkg: ./abi
+          - pkg: abi
             target: FuzzQuoteToAbiBytes
-          - pkg: ./pcs
+          - pkg: pcs
             target: FuzzPckCertificateExtensions
-          - pkg: ./verify
+          - pkg: validate
             target: FuzzRawTdxQuote
-    name: 'Fuzz ${{ matrix.target }}'
+          - pkg: verify
+            target: FuzzRawTdxQuote
+    name: 'Fuzz ${{ matrix.pkg }}.${{ matrix.target }}'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -36,9 +38,9 @@ jobs:
           PKG: ${{ matrix.pkg }}
           TARGET: ${{ matrix.target }}
         # Default minimization (up to 60s per input) would consume -fuzztime.
-        run: go test "$PKG" -run='^$' -fuzz="^${TARGET}\$" -fuzztime=30s -fuzzminimizetime=0
+        run: go test "./$PKG" -run='^$' -fuzz="^${TARGET}\$" -fuzztime=30s -fuzzminimizetime=0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
-          name: fuzz-crashers-${{ matrix.target }}
-          path: ${{ matrix.pkg }}/testdata/fuzz/${{ matrix.target }}/
+          name: fuzz-crashers-${{ matrix.pkg }}-${{ matrix.target }}
+          path: ./${{ matrix.pkg }}/testdata/fuzz/${{ matrix.target }}/
