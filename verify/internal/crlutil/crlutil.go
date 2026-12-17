@@ -48,6 +48,10 @@ var (
 	// ErrSignature is returned when CRL signature verification fails.
 	ErrSignature = errors.New("signature verification failed")
 
+	// ErrUnhandledCriticalExt is returned when a CRL or CRL entry contains an
+	// unhandled critical extension (RFC 5280 Sections 5.2 and 5.3).
+	ErrUnhandledCriticalExt = errors.New("unhandled critical CRL extension")
+
 	// ErrCRLNil is returned when a nil CRL is provided.
 	ErrCRLNil = errors.New("CRL is nil")
 
@@ -117,11 +121,12 @@ func Fetch(ctx context.Context, getter trust.HTTPSGetter, urls []string) (*x509.
 
 // Verify checks that crl was issued by issuer by validating Distinguished Name
 // equivalence (RFC 5280 Sections 4.1.2.4 and 7.1) between crl.RawIssuer and
-// issuer.RawSubject, and verifying the CRL's cryptographic signature.
+// issuer.RawSubject and verifying the CRL's cryptographic signature. It also
+// rejects any unhandled critical CRL or CRL entry extensions (RFC 5280 Sections
+// 5.2 and 5.3).
 //
-// TODO: Reject unhandled critical CRL and CRL entry extensions per RFC 5280
-// Sections 5.2 and 5.3 together with IssuingDistributionPoint and
-// certificateIssuer support for indirect CRLs.
+// TODO: Allow and validate IssuingDistributionPoint (2.5.29.28) and
+// certificateIssuer (2.5.29.29) when adding indirect CRL support.
 func Verify(crl *x509.RevocationList, issuer *x509.Certificate) error {
 	if crl == nil {
 		return ErrCRLNil
@@ -135,12 +140,39 @@ func Verify(crl *x509.RevocationList, issuer *x509.Certificate) error {
 	if err := crl.CheckSignatureFrom(issuer); err != nil {
 		return fmt.Errorf("%w: %v", ErrSignature, err)
 	}
+	return checkCriticalExtensions(crl)
+}
+
+// checkCriticalExtensions rejects any critical CRL or CRL entry extension,
+// because crypto/x509 does not inspect ext.Critical on RevocationList and no
+// critical CRL extensions are currently processed (RFC 5280 Sections 5.2 and 5.3).
+func checkCriticalExtensions(crl *x509.RevocationList) error {
+	if oid, found := findCriticalExtension(crl.Extensions); found {
+		return fmt.Errorf("%w: OID %s", ErrUnhandledCriticalExt, oid)
+	}
+	for i := range crl.RevokedCertificates {
+		entry := &crl.RevokedCertificates[i]
+		if oid, found := findCriticalExtension(entry.Extensions); found {
+			return fmt.Errorf("%w: entry %d (serial %v), OID %s", ErrUnhandledCriticalExt, i, entry.SerialNumber, oid)
+		}
+	}
 	return nil
+}
+
+func findCriticalExtension(exts []pkix.Extension) (asn1.ObjectIdentifier, bool) {
+	for _, ext := range exts {
+		if ext.Critical {
+			return ext.Id, true
+		}
+	}
+	return nil, false
 }
 
 // FindRevoked returns the matching revocation entry if cert's serial number
 // appears in crl, or (nil, nil) if cert is not revoked. It returns an error if
 // cert, cert.SerialNumber, crl, or any inspected CRL entry serial number is nil.
+// Callers must verify crl with Verify (including critical extension checks)
+// before relying on the result.
 func FindRevoked(cert *x509.Certificate, crl *x509.RevocationList) (*pkix.RevokedCertificate, error) {
 	if cert == nil {
 		return nil, ErrCertNil

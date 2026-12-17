@@ -25,6 +25,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 )
@@ -352,4 +353,159 @@ func TestParseFetchVerifyAndFindRevoked(t *testing.T) {
 			t.Errorf("FindRevoked(cert, nilEntryCRL) = (%+v, %v), want (nil, error)", entry, err)
 		}
 	})
+}
+
+func TestVerifyCriticalExtensions(t *testing.T) {
+	mustMarshal := func(v any) []byte {
+		t.Helper()
+		b, err := asn1.Marshal(v)
+		if err != nil {
+			t.Fatalf("asn1.Marshal(%T) failed: %v", v, err)
+		}
+		return b
+	}
+
+	caCert, caKey := generateTestCA(t, makeRawDN(t, rawRDNSequence{
+		{makeStringATV(oidCommonName, asn1.TagUTF8String, "Example CA")},
+	}))
+	_, otherKey := generateTestCA(t, makeRawDN(t, rawRDNSequence{
+		{makeStringATV(oidCommonName, asn1.TagUTF8String, "Other CA")},
+	}))
+
+	var (
+		oidReasonCode               = asn1.ObjectIdentifier{2, 5, 29, 21}
+		oidDeltaCRLIndicator        = asn1.ObjectIdentifier{2, 5, 29, 27}
+		oidIssuingDistributionPoint = asn1.ObjectIdentifier{2, 5, 29, 28}
+		oidCertificateIssuer        = asn1.ObjectIdentifier{2, 5, 29, 29}
+		// RFC 5612 documentation/example enterprise OID.
+		oidUnknown = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 32473, 1}
+	)
+
+	reasonKeyCompromise := mustMarshal(asn1.Enumerated(1))
+	deltaCRLVal := mustMarshal(1)
+	idpIndirectVal := mustMarshal(struct {
+		IndirectCRL bool `asn1:"optional,tag:4"`
+	}{IndirectCRL: true})
+	certIssuerVal := mustMarshal([]asn1.RawValue{{
+		Class:      asn1.ClassContextSpecific,
+		Tag:        4,
+		IsCompound: true,
+		Bytes:      caCert.RawSubject,
+	}})
+
+	now := time.Now().UTC().Truncate(time.Second)
+	revokedAt := now.Add(-10 * time.Minute)
+
+	tcs := []struct {
+		name      string
+		extraExts []pkix.Extension
+		revoked   []pkix.RevokedCertificate
+		signer    *ecdsa.PrivateKey
+		wantErr   error
+		wantOID   string
+	}{
+		{
+			name: "non-critical CRL and entry extensions accepted",
+			extraExts: []pkix.Extension{
+				{Id: oidUnknown, Critical: false, Value: asn1.NullBytes},
+			},
+			revoked: []pkix.RevokedCertificate{{
+				SerialNumber:   big.NewInt(10),
+				RevocationTime: revokedAt,
+				Extensions: []pkix.Extension{
+					{Id: oidReasonCode, Critical: false, Value: reasonKeyCompromise},
+					{Id: oidUnknown, Critical: false, Value: asn1.NullBytes},
+				},
+			}},
+		},
+		{
+			name: "critical delta CRL indicator rejected",
+			extraExts: []pkix.Extension{
+				{Id: oidDeltaCRLIndicator, Critical: true, Value: deltaCRLVal},
+			},
+			wantErr: ErrUnhandledCriticalExt,
+			wantOID: oidDeltaCRLIndicator.String(),
+		},
+		{
+			name: "critical issuing distribution point rejected",
+			extraExts: []pkix.Extension{
+				{Id: oidIssuingDistributionPoint, Critical: true, Value: idpIndirectVal},
+			},
+			wantErr: ErrUnhandledCriticalExt,
+			wantOID: oidIssuingDistributionPoint.String(),
+		},
+		{
+			name: "critical unknown CRL extension rejected",
+			extraExts: []pkix.Extension{
+				{Id: oidUnknown, Critical: true, Value: asn1.NullBytes},
+			},
+			wantErr: ErrUnhandledCriticalExt,
+			wantOID: oidUnknown.String(),
+		},
+		{
+			name: "critical certificateIssuer on later entry rejected",
+			revoked: []pkix.RevokedCertificate{
+				{SerialNumber: big.NewInt(10), RevocationTime: revokedAt},
+				{
+					SerialNumber:   big.NewInt(20),
+					RevocationTime: revokedAt,
+					Extensions: []pkix.Extension{
+						{Id: oidCertificateIssuer, Critical: true, Value: certIssuerVal},
+					},
+				},
+			},
+			wantErr: ErrUnhandledCriticalExt,
+			wantOID: oidCertificateIssuer.String(),
+		},
+		{
+			name: "critical unknown entry extension rejected",
+			revoked: []pkix.RevokedCertificate{{
+				SerialNumber:   big.NewInt(30),
+				RevocationTime: revokedAt,
+				Extensions: []pkix.Extension{
+					{Id: oidUnknown, Critical: true, Value: asn1.NullBytes},
+				},
+			}},
+			wantErr: ErrUnhandledCriticalExt,
+			wantOID: oidUnknown.String(),
+		},
+		{
+			name: "invalid signature fails before critical extension check",
+			extraExts: []pkix.Extension{
+				{Id: oidUnknown, Critical: true, Value: asn1.NullBytes},
+			},
+			signer:  otherKey,
+			wantErr: ErrSignature,
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			signer := tc.signer
+			if signer == nil {
+				signer = caKey
+			}
+			der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+				Number:              big.NewInt(1),
+				ThisUpdate:          now.Add(-time.Hour),
+				NextUpdate:          now.Add(time.Hour),
+				ExtraExtensions:     tc.extraExts,
+				RevokedCertificates: tc.revoked,
+			}, caCert, signer)
+			if err != nil {
+				t.Fatalf("CreateRevocationList() failed: %v", err)
+			}
+			crl, err := Parse(der)
+			if err != nil {
+				t.Fatalf("Parse() failed: %v", err)
+			}
+			err = Verify(crl, caCert)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Verify() = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantOID != "" && !strings.Contains(err.Error(), tc.wantOID) {
+				t.Errorf("Verify() error = %q, want OID %q", err.Error(), tc.wantOID)
+			}
+		})
+	}
 }
