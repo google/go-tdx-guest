@@ -190,6 +190,11 @@ type Options struct {
 	GetCollateral bool
 	// Getter takes a URL and returns the body of its contents. By default uses http.Get and returns the header and body
 	// If Getter implements trust.ContextHTTPSGetter, the context will be forwarded.
+	//
+	// For the TCB info and QE identity URLs, the body must be the JSON object that Intel PCS returns. Its "tcbInfo"
+	// or "enclaveIdentity" field and its "signature" field must have exactly these names. The signature is verified
+	// over the bytes of the "tcbInfo" or "enclaveIdentity" field as they appear in the body, and the values used
+	// for verification are decoded from those bytes. Other fields of the body are ignored.
 	Getter trust.HTTPSGetter
 	// Now is a time set at which to verify the validity of certificates and collaterals. If unset, uses defaultTimeset().
 	Now *TimeSet
@@ -356,20 +361,37 @@ func headerToIssuerChain(header map[string][]string, phrase string) (*x509.Certi
 	return intermediateCert, rootCert, nil
 }
 
-func bodyToRawMessage(name string, body []byte) ([]byte, error) {
+// unmarshalSignedResponse returns the bytes of the name field of a PCS response body, the value decoded from those
+// bytes, and the signature of the response.
+//
+// The signature of the response covers the bytes of the name field. Decoding the value from those same bytes makes
+// the values used for verification the ones that the signature is verified over.
+func unmarshalSignedResponse[T any](name string, body []byte) ([]byte, T, string, error) {
+	var zero T
 	if len(body) == 0 {
-		return nil, fmt.Errorf("%q is empty", name)
+		return nil, zero, "", fmt.Errorf("%q is empty", name)
 	}
-	var rawbody map[string]json.RawMessage
-	if err := json.Unmarshal(body, &rawbody); err != nil {
-		return nil, fmt.Errorf("could not convert %q body to raw message: %v", name, err)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return nil, zero, "", fmt.Errorf("could not convert %q body to raw message: %v", name, err)
 	}
-	val, ok := rawbody[name]
+	rawBody, ok := fields[name]
 	if !ok {
-		return nil, fmt.Errorf("%q field is missing in the response received", name)
+		return nil, zero, "", fmt.Errorf("%q field is missing in the response received", name)
 	}
-
-	return val, nil
+	rawSignature, ok := fields[signaturePhrase]
+	if !ok {
+		return nil, zero, "", fmt.Errorf("%q field is missing in the response received", signaturePhrase)
+	}
+	var payload T
+	if err := json.Unmarshal(rawBody, &payload); err != nil {
+		return nil, zero, "", fmt.Errorf("unable to unmarshal %s response: %v", name, err)
+	}
+	var signature string
+	if err := json.Unmarshal(rawSignature, &signature); err != nil {
+		return nil, zero, "", fmt.Errorf("unable to unmarshal %s signature: %v", name, err)
+	}
+	return rawBody, payload, signature, nil
 }
 
 func getPckCrl(ctx context.Context, ca string, getter trust.HTTPSGetter, collateral *Collateral) error {
@@ -414,32 +436,13 @@ func getTcbInfo(ctx context.Context, fmspc string, getter trust.HTTPSGetter, col
 	collateral.TcbInfoIssuerIntermediateCertificate = tcbInfoIntermediateCert
 	collateral.TcbInfoIssuerRootCertificate = tcbInfoRootCert
 
-	// The signature of the response covers the bytes of the "tcbInfo" field. Decode the TCB info from those same
-	// bytes, so that the values used for verification are the ones that the signature is verified over.
-	tcbInfoRawBody, err := bodyToRawMessage(tcbInfoPhrase, body)
+	tcbInfoRawBody, tcbInfo, signature, err := unmarshalSignedResponse[pcs.TcbInfo](tcbInfoPhrase, body)
 	if err != nil {
 		return &trust.AttestationRecreationErr{
 			Msg: err.Error(),
 		}
 	}
-	signatureRawBody, err := bodyToRawMessage(signaturePhrase, body)
-	if err != nil {
-		return &trust.AttestationRecreationErr{
-			Msg: err.Error(),
-		}
-	}
-	var tdxTcbInfo pcs.TdxTcbInfo
-	if err := json.Unmarshal(tcbInfoRawBody, &tdxTcbInfo.TcbInfo); err != nil {
-		return &trust.AttestationRecreationErr{
-			Msg: fmt.Sprintf("unable to unmarshal tcbInfo response: %v", err),
-		}
-	}
-	if err := json.Unmarshal(signatureRawBody, &tdxTcbInfo.Signature); err != nil {
-		return &trust.AttestationRecreationErr{
-			Msg: fmt.Sprintf("unable to unmarshal tcbInfo signature: %v", err),
-		}
-	}
-	collateral.TdxTcbInfo = tdxTcbInfo
+	collateral.TdxTcbInfo = pcs.TdxTcbInfo{TcbInfo: tcbInfo, Signature: signature}
 	collateral.TcbInfoBody = tcbInfoRawBody
 	return nil
 }
@@ -463,32 +466,13 @@ func getQeIdentity(ctx context.Context, getter trust.HTTPSGetter, collateral *Co
 	collateral.QeIdentityIssuerIntermediateCertificate = qeIdentityIntermediateCert
 	collateral.QeIdentityIssuerRootCertificate = qeIdentityRootCert
 
-	// The signature of the response covers the bytes of the "enclaveIdentity" field. Decode the QE identity from
-	// those same bytes, so that the values used for verification are the ones that the signature is verified over.
-	qeIdentityRawBody, err := bodyToRawMessage(enclaveIdentityPhrase, body)
+	qeIdentityRawBody, enclaveIdentity, signature, err := unmarshalSignedResponse[pcs.EnclaveIdentity](enclaveIdentityPhrase, body)
 	if err != nil {
 		return &trust.AttestationRecreationErr{
 			Msg: err.Error(),
 		}
 	}
-	signatureRawBody, err := bodyToRawMessage(signaturePhrase, body)
-	if err != nil {
-		return &trust.AttestationRecreationErr{
-			Msg: err.Error(),
-		}
-	}
-	var qeIdentity pcs.QeIdentity
-	if err := json.Unmarshal(qeIdentityRawBody, &qeIdentity.EnclaveIdentity); err != nil {
-		return &trust.AttestationRecreationErr{
-			Msg: fmt.Sprintf("unable to unmarshal QeIdentity response: %v", err),
-		}
-	}
-	if err := json.Unmarshal(signatureRawBody, &qeIdentity.Signature); err != nil {
-		return &trust.AttestationRecreationErr{
-			Msg: fmt.Sprintf("unable to unmarshal QeIdentity signature: %v", err),
-		}
-	}
-	collateral.QeIdentity = qeIdentity
+	collateral.QeIdentity = pcs.QeIdentity{EnclaveIdentity: enclaveIdentity, Signature: signature}
 	collateral.EnclaveIdentityBody = qeIdentityRawBody
 	return nil
 }
