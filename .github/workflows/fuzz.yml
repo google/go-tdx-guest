@@ -18,6 +18,10 @@ jobs:
             target: FuzzQuoteToProto
           - pkg: ./abi
             target: FuzzQuoteToAbiBytes
+          - pkg: ./abi
+            target: FuzzDiceQuoteToProto
+          - pkg: ./abi
+            target: FuzzDiceQuoteToBytes
           - pkg: ./pcs
             target: FuzzPckCertificateExtensions
           - pkg: ./verify
