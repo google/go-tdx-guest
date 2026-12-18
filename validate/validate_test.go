@@ -18,11 +18,11 @@ import (
 	"strings"
 	"testing"
 
-	pb "github.com/google/go-tdx-guest/proto/tdx"
-	vr "github.com/google/go-tdx-guest/verify"
-
 	"github.com/google/go-tdx-guest/abi"
+	pb "github.com/google/go-tdx-guest/proto/tdx"
 	"github.com/google/go-tdx-guest/testing/testdata"
+	vr "github.com/google/go-tdx-guest/verify"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestTdxQuoteV5(t *testing.T) {
@@ -649,4 +649,106 @@ func TestTdxQuote(t *testing.T) {
 			t.Errorf("%s: TdxQuote() errored unexpectedly. Got '%v', want '%s'", tc.name, err, tc.wantErr)
 		}
 	}
+}
+
+func parseQuote[T any](tb testing.TB, raw []byte) T {
+	tb.Helper()
+	got, err := abi.QuoteToProto(raw)
+	if err != nil {
+		tb.Fatalf("abi.QuoteToProto() failed: %v", err)
+	}
+	typed, ok := got.(T)
+	if !ok {
+		var zero T
+		tb.Fatalf("abi.QuoteToProto() returned %T, want %T", got, zero)
+	}
+	return typed
+}
+
+// rawQuoteV5TDX10 derives a V5 TDX 1.0 quote from v5 because testdata only has a V5 TDX 1.5 sample.
+func rawQuoteV5TDX10(tb testing.TB, v5 *pb.QuoteV5) []byte {
+	tb.Helper()
+	// Match abi's unexported TDX 1.0 body type (2) and size (584), which omit TeeTcbSvn2 and MrServiceTd.
+	cloned := proto.Clone(v5).(*pb.QuoteV5)
+	desc := cloned.GetTdQuoteBodyDescriptor()
+	desc.TdQuoteBodyType = 2
+	desc.TdQuoteBodySize = 584
+	desc.GetTdQuoteBodyV5().TeeTcbSvn2 = nil
+	desc.GetTdQuoteBodyV5().MrServiceTd = nil
+	raw, err := abi.QuoteToAbiBytes(cloned)
+	if err != nil {
+		tb.Fatalf("abi.QuoteToAbiBytes() failed: %v", err)
+	}
+	return raw
+}
+
+func FuzzRawTdxQuote(f *testing.F) {
+	q4 := parseQuote[*pb.QuoteV4](f, testdata.RawQuote)
+	q5 := parseQuote[*pb.QuoteV5](f, testdata.RawQuoteV5)
+	ccel := parseQuote[*pb.QuoteV4](f, testdata.RawQuoteCCEL)
+
+	ccelBody := ccel.GetTdQuoteBody()
+	// Use a non-zero minimum SVN satisfied by all sample quotes so mutations hit rejection.
+	minTeeTcbSvn := make([]byte, abi.TeeTcbSvnSize)
+	minTeeTcbSvn[0] = 1
+	opts := &Options{
+		HeaderOptions: HeaderOptions{
+			QeVendorID: q4.GetHeader().GetQeVendorId(),
+		},
+		TdQuoteBodyOptions: TdQuoteBodyOptions{
+			MinimumTeeTcbSvn:  minTeeTcbSvn,
+			MinimumTeeTcbSvn2: q5.GetTdQuoteBodyDescriptor().GetTdQuoteBodyV5().GetTeeTcbSvn2(),
+			MrConfigID:        make([]byte, abi.MrConfigIDSize),
+			MrOwner:           make([]byte, abi.MrOwnerSize),
+			MrOwnerConfig:     make([]byte, abi.MrOwnerConfigSize),
+			MrServiceTd:       make([]byte, abi.MrServiceTdSizeV5),
+			AnyMrTd: [][]byte{
+				q4.GetTdQuoteBody().GetMrTd(),
+				q5.GetTdQuoteBodyDescriptor().GetTdQuoteBodyV5().GetMrTd(),
+				ccelBody.GetMrTd(),
+			},
+			Rtmrs:                   ccelBody.GetRtmrs(),
+			ReportData:              make([]byte, abi.ReportDataSize),
+			EnableTdDebugCheck:      true,
+			EnableTdMigratableCheck: true,
+		},
+	}
+
+	if err := RawTdxQuote(testdata.RawQuoteCCEL, opts); err != nil {
+		f.Fatalf("RawTdxQuote(RawQuoteCCEL) failed: %v", err)
+	}
+	// Verify the other sample seeds pass every policy field shared across samples.
+	sharedOpts := *opts
+	sharedOpts.TdQuoteBodyOptions.Rtmrs = nil
+	sharedOpts.TdQuoteBodyOptions.ReportData = nil
+	v5TDX10 := rawQuoteV5TDX10(f, q5)
+	for i, seed := range [][]byte{testdata.RawQuote, testdata.RawQuoteV5, v5TDX10} {
+		if err := RawTdxQuote(seed, &sharedOpts); err != nil {
+			f.Fatalf("RawTdxQuote() failed on seed %d: %v", i, err)
+		}
+	}
+	// Confirm v5TDX10 skips TDX 1.5-only fields that reject RawQuoteV5.
+	tdx15MismatchOpts := sharedOpts
+	tdx15MismatchOpts.TdQuoteBodyOptions.MinimumTeeTcbSvn2 = convert(make([]byte, abi.TeeTcbSvn2SizeV5), 0xff)
+	tdx15MismatchOpts.TdQuoteBodyOptions.MrServiceTd = convert(make([]byte, abi.MrServiceTdSizeV5), 1)
+	if err := RawTdxQuote(testdata.RawQuoteV5, &tdx15MismatchOpts); err == nil {
+		f.Fatal("RawTdxQuote(RawQuoteV5) unexpectedly accepted mismatched TDX 1.5 fields")
+	}
+	if err := RawTdxQuote(v5TDX10, &tdx15MismatchOpts); err != nil {
+		f.Fatalf("RawTdxQuote(v5TDX10) failed with TDX 1.5-only mismatches: %v", err)
+	}
+
+	for _, seed := range [][]byte{testdata.RawQuote, testdata.RawQuoteV5, v5TDX10, testdata.RawQuoteCCEL, {}} {
+		f.Add(seed, uint16(0), uint16(0))
+	}
+	f.Add(testdata.RawQuoteCCEL, uint16(1), uint16(0))
+	f.Add(testdata.RawQuoteCCEL, uint16(0), uint16(1))
+
+	// Fuzz header SVN minimums because all sample quotes carry 0 in those fields.
+	f.Fuzz(func(_ *testing.T, data []byte, minQeSvn, minPceSvn uint16) {
+		iterOpts := *opts
+		iterOpts.HeaderOptions.MinimumQeSvn = minQeSvn
+		iterOpts.HeaderOptions.MinimumPceSvn = minPceSvn
+		_ = RawTdxQuote(data, &iterOpts)
+	})
 }
