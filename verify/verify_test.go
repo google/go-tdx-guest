@@ -462,7 +462,7 @@ func TestGetTcbInfo(t *testing.T) {
 	fmspc := hex.EncodeToString(fmspcBytes)
 
 	collateral := &Collateral{}
-	if err := getTcbInfo(context.Background(), fmspc, getter, collateral); err != nil {
+	if err := getTcbInfo(context.Background(), fmspc, "", getter, collateral); err != nil {
 		t.Error(err)
 	}
 }
@@ -470,7 +470,7 @@ func TestGetTcbInfo(t *testing.T) {
 func TestGetQeIdentity(t *testing.T) {
 	getter := testcases.TestGetter
 	collateral := &Collateral{}
-	if err := getQeIdentity(context.Background(), getter, collateral); err != nil {
+	if err := getQeIdentity(context.Background(), "", getter, collateral); err != nil {
 		t.Error(err)
 	}
 }
@@ -643,7 +643,7 @@ func TestGetQeIdentityMissingSignature(t *testing.T) {
 func TestGetRootCRL(t *testing.T) {
 	getter := testcases.TestGetter
 	collateral := &Collateral{}
-	if err := getQeIdentity(context.Background(), getter, collateral); err != nil {
+	if err := getQeIdentity(context.Background(), "", getter, collateral); err != nil {
 		t.Fatal(err)
 	}
 
@@ -715,6 +715,35 @@ func TestNegativeObtainAndVerifyCollateral(t *testing.T) {
 	}
 }
 
+func TestObtainCollateralEarlyUpdate(t *testing.T) {
+	fmspcBytes := []byte{80, 128, 111, 0, 0, 0}
+	fmspc := hex.EncodeToString(fmspcBytes)
+	tcbInfoURL := pcs.TcbInfoURL(fmspc)
+	qeIdentityURL := pcs.QeIdentityURL()
+	getter := &testcases.Getter{
+		Responses: map[string]testcases.HTTPResponse{
+			tcbInfoURL + "&update=early":    testcases.TestGetter.Responses[tcbInfoURL],
+			qeIdentityURL + "?update=early": testcases.TestGetter.Responses[qeIdentityURL],
+		},
+	}
+
+	options := &Options{GetCollateral: true, Getter: getter, Now: testTimeSet(currentTime), CollateralUpdate: "early"}
+	if _, err := obtainCollateral(context.Background(), fmspc, platformIssuerID, options); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestObtainCollateralUnsupportedUpdate(t *testing.T) {
+	fmspcBytes := []byte{80, 128, 111, 0, 0, 0}
+	fmspc := hex.EncodeToString(fmspcBytes)
+
+	options := &Options{GetCollateral: true, Getter: testcases.TestGetter, Now: testTimeSet(currentTime), CollateralUpdate: "latest"}
+	wantErr := `unsupported collateral update "latest", want "standard" or "early"`
+	if _, err := obtainCollateral(context.Background(), fmspc, platformIssuerID, options); err == nil || err.Error() != wantErr {
+		t.Errorf("obtainCollateral() = %v. Want error %v", err, wantErr)
+	}
+}
+
 func TestVerifyUsingTcbInfoV4(t *testing.T) {
 	getter := testcases.TestGetter
 
@@ -722,7 +751,7 @@ func TestVerifyUsingTcbInfoV4(t *testing.T) {
 	fmspc := hex.EncodeToString(fmspcBytes)
 
 	collateral := &Collateral{}
-	if err := getTcbInfo(context.Background(), fmspc, getter, collateral); err != nil {
+	if err := getTcbInfo(context.Background(), fmspc, "", getter, collateral); err != nil {
 		t.Fatal(err)
 	}
 	anyQuote, err := abi.QuoteToProto(testdata.RawQuote)
@@ -795,7 +824,7 @@ func TestVerifyUsingTcbInfoV5(t *testing.T) {
 	fmspc := ext.FMSPC
 	collateral := &Collateral{}
 
-	if err := getTcbInfo(context.Background(), fmspc, getter, collateral); err != nil {
+	if err := getTcbInfo(context.Background(), fmspc, "", getter, collateral); err != nil {
 		t.Fatal(err)
 	}
 	tcbInfo := collateral.TdxTcbInfo.TcbInfo
@@ -841,7 +870,7 @@ func TestNegativeVerifyUsingTcbInfoV4(t *testing.T) {
 	fmspc := hex.EncodeToString(fmspcBytes)
 
 	collateral := &Collateral{}
-	if err := getTcbInfo(context.Background(), fmspc, getter, collateral); err != nil {
+	if err := getTcbInfo(context.Background(), fmspc, "", getter, collateral); err != nil {
 		t.Fatal(err)
 	}
 	anyQuote, err := abi.QuoteToProto(testdata.RawQuote)
@@ -897,7 +926,7 @@ func TestVerifyUsingQeIdentityV4(t *testing.T) {
 	getter := testcases.TestGetter
 
 	collateral := &Collateral{}
-	if err := getQeIdentity(context.Background(), getter, collateral); err != nil {
+	if err := getQeIdentity(context.Background(), "", getter, collateral); err != nil {
 		t.Fatal(err)
 	}
 	anyQuote, err := abi.QuoteToProto(testdata.RawQuote)
@@ -921,7 +950,7 @@ func TestVerifyUsingQeIdentityV5(t *testing.T) {
 	getter := testcases.TestGetter
 
 	collateral := &Collateral{}
-	if err := getQeIdentity(context.Background(), getter, collateral); err != nil {
+	if err := getQeIdentity(context.Background(), "", getter, collateral); err != nil {
 		t.Fatal(err)
 	}
 
@@ -949,7 +978,7 @@ func TestNegativeVerifyUsingQeIdentityV4(t *testing.T) {
 	getter := testcases.TestGetter
 
 	collateral := &Collateral{}
-	if err := getQeIdentity(context.Background(), getter, collateral); err != nil {
+	if err := getQeIdentity(context.Background(), "", getter, collateral); err != nil {
 		t.Fatal(err)
 	}
 	anyQuote, err := abi.QuoteToProto(testdata.RawQuote)
@@ -1002,7 +1031,7 @@ func TestNegativeTcbInfoTcbStatusV4(t *testing.T) {
 	fmspc := hex.EncodeToString(fmspcBytes)
 
 	collateral := &Collateral{}
-	if err := getTcbInfo(context.Background(), fmspc, getter, collateral); err != nil {
+	if err := getTcbInfo(context.Background(), fmspc, "", getter, collateral); err != nil {
 		t.Fatal(err)
 	}
 	anyQuote, err := abi.QuoteToProto(testdata.RawQuote)
@@ -1051,7 +1080,7 @@ func TestNegativeCheckQeStatusV4(t *testing.T) {
 	getter := testcases.TestGetter
 
 	collateral := &Collateral{}
-	if err := getQeIdentity(context.Background(), getter, collateral); err != nil {
+	if err := getQeIdentity(context.Background(), "", getter, collateral); err != nil {
 		t.Fatal(err)
 	}
 	anyQuote, err := abi.QuoteToProto(testdata.RawQuote)
@@ -1095,7 +1124,7 @@ func TestValidateCRL(t *testing.T) {
 	if err := getPckCrl(context.Background(), ca, getter, collateral); err != nil {
 		t.Fatal(err)
 	}
-	if err := getQeIdentity(context.Background(), getter, collateral); err != nil {
+	if err := getQeIdentity(context.Background(), "", getter, collateral); err != nil {
 		t.Fatal(err)
 	}
 	if err := getRootCrl(context.Background(), getter, collateral); err != nil {
@@ -1559,10 +1588,10 @@ func TestDisableTcbStatusCheckOption(t *testing.T) {
 	fmspc := hex.EncodeToString(fmspcBytes)
 
 	collateral := &Collateral{}
-	if err := getTcbInfo(context.Background(), fmspc, getter, collateral); err != nil {
+	if err := getTcbInfo(context.Background(), fmspc, "", getter, collateral); err != nil {
 		t.Fatal(err)
 	}
-	if err := getQeIdentity(context.Background(), getter, collateral); err != nil {
+	if err := getQeIdentity(context.Background(), "", getter, collateral); err != nil {
 		t.Fatal(err)
 	}
 	anyQuote, err := abi.QuoteToProto(testdata.RawQuote)
