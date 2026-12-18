@@ -301,6 +301,24 @@ func TestTdxQuoteV5(t *testing.T) {
 			wantErr: "teeTcbSvn2 security-version number [13 1 4 0 0 0 0 0 0 0 0 0 0 0 0 0] is less than the required minimum [14 1 4 0 0 0 0 0 0 0 0 0 0 0 0 0]",
 		},
 		{
+			name:  "min TEE TCB SVN2 equal to the quote's",
+			quote: quote12345,
+			opts: &Options{
+				TdQuoteBodyOptions: TdQuoteBodyOptions{
+					MinimumTeeTcbSvn2: []byte{13, 1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+				},
+			},
+		},
+		{
+			name:  "min TEE TCB SVN2 below the quote's",
+			quote: quote12345,
+			opts: &Options{
+				TdQuoteBodyOptions: TdQuoteBodyOptions{
+					MinimumTeeTcbSvn2: []byte{12, 1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+				},
+			},
+		},
+		{
 			name:  "Test incorrect MR_SERVICE_TD",
 			quote: quote12345,
 			opts: &Options{
