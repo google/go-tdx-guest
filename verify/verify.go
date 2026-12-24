@@ -203,6 +203,9 @@ type Options struct {
 	TrustedRoots *x509.CertPool
 	// DisableTcbStatusCheck set to true if the verifier should NOT check TCB status reported by Intel PCS.
 	DisableTcbStatusCheck bool
+	// MinTcbDate is the minimum date for TCB status to be considered valid.
+	// If unset, the default is a zero value, which means no minimum date is enforced.
+	MinTcbDate time.Time
 
 	chain             *PCKCertificateChain
 	collateral        *Collateral
@@ -234,6 +237,7 @@ func DefaultOptions() *Options {
 		Getter:                trust.DefaultHTTPSGetter(),
 		Now:                   defaultTimeSet(),
 		DisableTcbStatusCheck: false,
+		MinTcbDate:            time.Time{},
 	}
 }
 
@@ -241,11 +245,13 @@ type tdQuoteBodyOptions struct {
 	tcbInfo               pcs.TcbInfo
 	pckCertExtensions     *pcs.PckExtensions
 	disableTcbStatusCheck bool
+	minTcbDate            time.Time
 }
 
 type qeReportOptions struct {
 	qeIdentity            *pcs.EnclaveIdentity
 	disableTcbStatusCheck bool
+	minTcbDate            time.Time
 }
 
 // PCKCertificateChain contains certificate chains
@@ -1002,6 +1008,18 @@ func readQeTcbStatus(tcbLevels []pcs.TcbLevel, isvsvn uint32) (pcs.TcbLevel, err
 	return pcs.TcbLevel{}, fmt.Errorf("no matching QE TCB level found")
 }
 
+// checkQeMinTcbDate checks if the QE TCB status is up-to-date or if it meets the minimum TCB date requirement.
+func checkQeMinTcbDate(tcbLevels []pcs.TcbLevel, isvsvn uint32, minTcbDate time.Time) error {
+	found, err := readQeTcbStatus(tcbLevels, isvsvn)
+	if err != nil {
+		return err
+	}
+	if found.TcbStatus == pcs.TcbComponentStatusUpToDate {
+		return nil
+	}
+	return checkTcbLevelMinDate("QE", found, minTcbDate)
+}
+
 func checkQeTcbStatus(tcbLevels []pcs.TcbLevel, isvsvn uint32) error {
 	found, err := readQeTcbStatus(tcbLevels, isvsvn)
 	if err != nil {
@@ -1018,6 +1036,7 @@ func checkQeTcbStatus(tcbLevels []pcs.TcbLevel, isvsvn uint32) error {
 
 	return nil
 }
+
 func getTeeTcbSvn(tdQuoteBody any) ([]byte, []byte, error) {
 	var teeTcbSvn []byte
 	var teeTcbSvn2 []byte
@@ -1090,6 +1109,52 @@ func determineRelaunchAdvised(teeTcbSvn2 []byte, matchedTcbLevelStatus pcs.TcbCo
 				}
 				return ErrTcbTdRelaunchAdvised
 			}
+		}
+	}
+	return nil
+}
+
+func isAllowedTcbStatusForMinDate(status pcs.TcbComponentStatus) bool {
+	switch status {
+	case pcs.TcbComponentStatusUpToDate,
+		pcs.TcbComponentStatusOutOfDate,
+		pcs.TcbComponentStatusSwHardeningNeeded:
+		return true
+	default:
+		// All other TCB statuses should be rejected regardless of the TCB date.
+		return false
+	}
+}
+
+func checkTcbLevelMinDate(component string, level pcs.TcbLevel, minTcbDate time.Time) error {
+	if !isAllowedTcbStatusForMinDate(level.TcbStatus) {
+		return fmt.Errorf("%s TCB level status %q is not allowed for minimum TCB date check", component, level.TcbStatus)
+	}
+	if level.TcbDate == "" {
+		return fmt.Errorf("%s TCB level is missing TcbDate", component)
+	}
+	tcbDate, err := time.Parse(time.RFC3339, level.TcbDate)
+	if err != nil {
+		return fmt.Errorf("parsing %s TCB date %q: %w", component, level.TcbDate, err)
+	}
+	if tcbDate.Before(minTcbDate) {
+		return fmt.Errorf("%s TCB date %s is older than minimum required %s",
+			component, tcbDate.UTC().Format(time.RFC3339), minTcbDate.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+func checkTcbInfoMinTcbDate(tcbInfo pcs.TcbInfo, tdQuoteBody any, pckCertExtensions *pcs.PckExtensions, minTcbDate time.Time) error {
+	found, tdxModuleFound, err := readTcbInfoTcbStatus(tcbInfo, tdQuoteBody, pckCertExtensions)
+	if err != nil {
+		return err
+	}
+	if err := checkTcbLevelMinDate("TDX platform", found, minTcbDate); err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(tdxModuleFound, pcs.TcbLevel{}) {
+		if err := checkTcbLevelMinDate("TDX module", tdxModuleFound, minTcbDate); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1182,6 +1247,13 @@ func verifyTdQuoteBody(tdQuoteBody any, tdQuoteBodyOptions *tdQuoteBodyOptions) 
 			return fmt.Errorf("TDX TCB info reported by Intel PCS failed TCB status check: %v", err)
 		}
 	}
+
+	if !tdQuoteBodyOptions.minTcbDate.IsZero() {
+		if err := checkTcbInfoMinTcbDate(tdQuoteBodyOptions.tcbInfo, tdQuoteBody, tdQuoteBodyOptions.pckCertExtensions, tdQuoteBodyOptions.minTcbDate); err != nil {
+			return fmt.Errorf("TDX TCB info reported by Intel PCS failed minimum TCB date check: %v", err)
+		}
+	}
+
 	return nil
 }
 
@@ -1227,6 +1299,13 @@ func verifyQeReport(qeReport *pb.EnclaveReport, qeReportOptions *qeReportOptions
 			return fmt.Errorf("QE Identity reported by Intel PCS failed TCB status check: %v", err)
 		}
 	}
+
+	if !qeReportOptions.minTcbDate.IsZero() {
+		if err := checkQeMinTcbDate(qeReportOptions.qeIdentity.TcbLevels, qeReport.GetIsvSvn(), qeReportOptions.minTcbDate); err != nil {
+			return fmt.Errorf("QE Identity reported by Intel PCS failed minimum TCB date check: %v", err)
+		}
+	}
+
 	return nil
 }
 
@@ -1316,6 +1395,7 @@ func verifyQuote(quote any, options *Options) error {
 			&qeReportOptions{
 				qeIdentity:            &collateral.QeIdentity.EnclaveIdentity,
 				disableTcbStatusCheck: options.DisableTcbStatusCheck,
+				minTcbDate:            options.MinTcbDate,
 			}); err != nil {
 			return err
 		}
@@ -1330,6 +1410,7 @@ func verifyQuote(quote any, options *Options) error {
 					tcbInfo:               collateral.TdxTcbInfo.TcbInfo,
 					pckCertExtensions:     pckCertExtensions,
 					disableTcbStatusCheck: options.DisableTcbStatusCheck,
+					minTcbDate:            options.MinTcbDate,
 				})
 		case *pb.QuoteV5:
 			err = verifyTdQuoteBody(q.GetTdQuoteBodyDescriptor().GetTdQuoteBodyV5(),
@@ -1337,6 +1418,7 @@ func verifyQuote(quote any, options *Options) error {
 					tcbInfo:               collateral.TdxTcbInfo.TcbInfo,
 					pckCertExtensions:     pckCertExtensions,
 					disableTcbStatusCheck: options.DisableTcbStatusCheck,
+					minTcbDate:            options.MinTcbDate,
 				})
 		default:
 			return fmt.Errorf("unsupported quote type: %T", quote)
