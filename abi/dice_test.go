@@ -30,7 +30,7 @@ import (
 // DER-encoded OID bytes (without tag/length) for "2.16.840.1.113741.1.16.1".
 var testEatProfileDEROID = []byte{0x60, 0x86, 0x48, 0x01, 0x86, 0xf8, 0x4d, 0x01, 0x10, 0x01}
 
-func buildTestDiceQuoteCBOR(t *testing.T, protected map[any]any, unprotected map[any]any, payload any, sig []byte, wrapTag61 bool) []byte {
+func buildTestDiceQuoteCBOR(t testing.TB, protected map[any]any, unprotected map[any]any, payload any, sig []byte, wrapTag61 bool) []byte {
 	t.Helper()
 	protectedBytes := []byte{}
 	if len(protected) > 0 {
@@ -841,4 +841,149 @@ func TestDiceQuoteToProtoNegative(t *testing.T) {
 	}); !errors.Is(err, errDiceKeyIDInvalid) {
 		t.Errorf("parseDiceUnprotectedHeader() error = %v, want errors.Is(_, %v)", err, errDiceKeyIDInvalid)
 	}
+}
+
+func diceQuoteFuzzSeeds(f *testing.F) [][]byte {
+	f.Helper()
+	reportData := bytes.Repeat([]byte{0xab}, ReportDataSize)
+	sig := bytes.Repeat([]byte{0xcd}, diceSignatureSize)
+	return [][]byte{
+		// Tag 61 (CWT) wrapping Tag 18 (COSE_Sign1) with x5bag array, crit, and DER OID eat_profile.
+		buildTestDiceQuoteCBOR(
+			f,
+			map[any]any{
+				cose.HeaderLabelAlgorithm: cose.AlgorithmES384,
+				cose.HeaderLabelCritical:  []any{cose.HeaderLabelAlgorithm},
+			},
+			map[any]any{
+				cose.HeaderLabelContentType: diceContentType,
+				cose.HeaderLabelKeyID:       []byte{0x01, 0x02, 0x03, 0x04},
+				cose.HeaderLabelX5Bag:       [][]byte{{0x30, 0x82, 0x01, 0x01}, {0x30, 0x82, 0x01, 0x02}},
+			},
+			map[any]any{
+				cwtClaimIss:        "Test DICE Issuer",
+				cwtClaimSub:        "Test DICE Subject",
+				cwtClaimEatProfile: testEatProfileDEROID,
+				cwtClaimReportData: reportData,
+			},
+			sig,
+			true,
+		),
+		// Bare Tag 18 (COSE_Sign1) with single-cert bstr x5chain and text-string eat_profile.
+		buildTestDiceQuoteCBOR(
+			f,
+			map[any]any{cose.HeaderLabelAlgorithm: cose.AlgorithmES384},
+			map[any]any{cose.HeaderLabelX5Chain: []byte{0x30, 0x82, 0x01, 0x00}},
+			map[any]any{
+				cwtClaimEatProfile: diceEatProfileOID,
+				cwtClaimReportData: reportData,
+			},
+			sig,
+			false,
+		),
+		// Tag 61 with single-cert bstr x5bag and an extra unparsed CWT claim.
+		buildTestDiceQuoteCBOR(
+			f,
+			map[any]any{cose.HeaderLabelAlgorithm: cose.AlgorithmES384},
+			map[any]any{cose.HeaderLabelX5Bag: []byte{0x30, 0x82, 0x01, 0x03}},
+			map[any]any{
+				cwtClaimEatProfile: testEatProfileDEROID,
+				cwtClaimReportData: reportData,
+				int64(999):         []byte{0xde, 0xad},
+			},
+			sig,
+			true,
+		),
+	}
+}
+
+func FuzzDiceQuoteToProto(f *testing.F) {
+	for _, seed := range diceQuoteFuzzSeeds(f) {
+		if _, err := DiceQuoteToProto(seed); err != nil {
+			f.Fatalf("DiceQuoteToProto() failed on seed: %v", err)
+		}
+		f.Add(seed)
+	}
+	f.Add([]byte{})
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		quote, err := DiceQuoteToProto(data)
+		if err != nil {
+			if quote != nil {
+				t.Errorf("DiceQuoteToProto() returned non-nil quote on error: %v", err)
+			}
+			return
+		}
+		if quote == nil {
+			t.Fatal("DiceQuoteToProto() returned nil quote without error")
+		}
+		// DiceQuoteToProto accepts bare Tag 18, x5chain, single-cert bstr, and
+		// non-canonical CBOR, while DiceQuoteToBytes normalizes to Tag 61 with an
+		// x5bag array, so check semantic round-trip equality and canonical
+		// re-encoding stability rather than byte equality with data.
+		encoded, err := DiceQuoteToBytes(quote)
+		if err != nil {
+			t.Fatalf("DiceQuoteToBytes() failed on quote parsed by DiceQuoteToProto: %v", err)
+		}
+		if !isDiceQuoteBytes(encoded) {
+			t.Errorf("isDiceQuoteBytes() = false on DiceQuoteToBytes() output")
+		}
+		reparsed, err := DiceQuoteToProto(encoded)
+		if err != nil {
+			t.Fatalf("DiceQuoteToProto() failed on DiceQuoteToBytes() output: %v", err)
+		}
+		if !proto.Equal(quote, reparsed) {
+			t.Errorf("DiceQuoteToProto() re-parse differs from original")
+		}
+		reencoded, err := DiceQuoteToBytes(reparsed)
+		if err != nil {
+			t.Fatalf("DiceQuoteToBytes() failed on re-parsed quote: %v", err)
+		}
+		if !bytes.Equal(encoded, reencoded) {
+			t.Errorf("DiceQuoteToBytes() is not deterministic: got %d bytes, want %d bytes; first difference at offset %d", len(reencoded), len(encoded), firstDiff(encoded, reencoded))
+		}
+	})
+}
+
+func FuzzDiceQuoteToBytes(f *testing.F) {
+	for _, seed := range diceQuoteFuzzSeeds(f) {
+		quote, err := DiceQuoteToProto(seed)
+		if err != nil {
+			f.Fatalf("DiceQuoteToProto() failed on seed: %v", err)
+		}
+		raw, err := proto.Marshal(quote)
+		if err != nil {
+			f.Fatalf("proto.Marshal() failed on seed: %v", err)
+		}
+		f.Add(raw)
+	}
+	f.Add([]byte{})
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		quote := &pb.DiceQuote{}
+		if err := (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(data, quote); err != nil {
+			return
+		}
+		if err := checkDiceQuoteEnvelope(quote); err != nil {
+			return
+		}
+		encoded, err := DiceQuoteToBytes(quote)
+		if err != nil {
+			t.Fatalf("DiceQuoteToBytes() failed on quote accepted by checkDiceQuoteEnvelope: %v", err)
+		}
+		reparsed, err := DiceQuoteToProto(encoded)
+		if err != nil {
+			t.Fatalf("DiceQuoteToProto() failed on DiceQuoteToBytes() output: %v", err)
+		}
+		// DiceQuoteToProto currently populates only ReportData in TdQuoteBody;
+		// compare the full quote once measurement parsing and consistency checks
+		// are implemented.
+		want := proto.Clone(quote).(*pb.DiceQuote)
+		want.TdQuoteBody = &pb.TDQuoteBodyV5{
+			ReportData: quote.GetTdQuoteBody().GetReportData(),
+		}
+		if !proto.Equal(want, reparsed) {
+			t.Errorf("DiceQuoteToProto(DiceQuoteToBytes(quote)) differs from quote:\ngot:  %v\nwant: %v", reparsed, want)
+		}
+	})
 }
