@@ -90,8 +90,10 @@ type TdQuoteBodyOptions struct {
 	// EnableTdDebugCheck determines whether the DEBUG bit (bit 0) in TD_ATTRIBUTES is checked.
 	// If true, the DEBUG bit must be 0. If false, the DEBUG bit is not checked.
 	EnableTdDebugCheck bool
-	MinimumTeeTcbSvn2  []byte
-	MrServiceTd        []byte
+	// MinimumTeeTcbSvn2 is the component-wise minimum TEE_TCB_SVN2 of a TDX 1.5 quote. Must be nil
+	// or 16 bytes long. Not checked if nil.
+	MinimumTeeTcbSvn2 []byte
+	MrServiceTd       []byte
 	// EnableTdMigratableCheck determines whether the MIGRATABLE bit (bit 29) in TD_ATTRIBUTES is checked.
 	// If true, the MIGRATABLE bit must be 0. If false, the MIGRATABLE bit is not checked.
 	EnableTdMigratableCheck bool
@@ -249,7 +251,7 @@ func exactByteMatch(anyQuote any, opts *Options) error {
 		mrSeam, tdAttributes, xfam, mrTd, mrConfigID   []byte
 		mrOwner, mrOwnerConfig, reportData, qeVendorID []byte
 		rtmrs                                          [][]byte
-		minimumTeeTcbSvn2, mrServiceTd                 []byte
+		mrServiceTd                                    []byte
 	)
 
 	switch q := anyQuote.(type) {
@@ -276,7 +278,6 @@ func exactByteMatch(anyQuote any, opts *Options) error {
 		rtmrs = q.GetTdQuoteBodyDescriptor().GetTdQuoteBodyV5().GetRtmrs()
 		reportData = q.GetTdQuoteBodyDescriptor().GetTdQuoteBodyV5().GetReportData()
 		qeVendorID = q.GetHeader().GetQeVendorId()
-		minimumTeeTcbSvn2 = q.GetTdQuoteBodyDescriptor().GetTdQuoteBodyV5().GetTeeTcbSvn2()
 		mrServiceTd = q.GetTdQuoteBodyDescriptor().GetTdQuoteBodyV5().GetMrServiceTd()
 
 	default:
@@ -296,15 +297,14 @@ func exactByteMatch(anyQuote any, opts *Options) error {
 		byteCheck("ReportData", "REPORT_DATA", abi.ReportDataSize, reportData, opts.TdQuoteBodyOptions.ReportData),
 		byteCheck("QeVendorID", "QE_VENDOR_ID", abi.QeVendorIDSize, qeVendorID, opts.HeaderOptions.QeVendorID),
 	)
-	// V5 TDX 1.0 and V4 quotes do not have the fields MinimumTeeTcbSvn2 and MrServiceTd,
-	// so we don't check them for those quotes.
+	// V5 TDX 1.0 and V4 quotes do not have the field MrServiceTd, so we don't check it for
+	// those quotes. MinimumTeeTcbSvn2 is a minimum, checked in minVersionCheck.
 	if !isTdx15Quote(anyQuote) {
 		return byteMatchErr
 	}
 
 	byteMatchErr = multierr.Combine(
 		byteMatchErr,
-		byteCheck("MinimumTeeTcbSvn2", "MINIMUM_TEE_TCB_SVN2", abi.TeeTcbSvn2SizeV5, minimumTeeTcbSvn2, opts.TdQuoteBodyOptions.MinimumTeeTcbSvn2),
 		byteCheck("MrServiceTd", "MR_SERVICE_TD", abi.MrServiceTdSizeV5, mrServiceTd, opts.TdQuoteBodyOptions.MrServiceTd),
 	)
 
