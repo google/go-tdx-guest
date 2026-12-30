@@ -156,6 +156,8 @@ var (
 	ErrTcbTdRelaunchAdvised = errors.New("the host platform (Microcode/FW) is outdated. Update the host platform and restart the TD")
 	// ErrTcbTdRelaunchAdvicedConfiguratonNeeded error returned when the host is outdated and the TD's specific configuration is insecure
 	ErrTcbTdRelaunchAdvicedConfiguratonNeeded = errors.New("the host is outdated and the TD's specific configuration is insecure. Modify the TD configuration, update the host, and restart the TD")
+	// ErrMinTcbDateRequiresCollateral error returned when MinTcbDate is set without GetCollateral enabled
+	ErrMinTcbDateRequiresCollateral = errors.New("MinTcbDate check requires GetCollateral to be true")
 )
 
 const (
@@ -237,7 +239,6 @@ func DefaultOptions() *Options {
 		Getter:                trust.DefaultHTTPSGetter(),
 		Now:                   defaultTimeSet(),
 		DisableTcbStatusCheck: false,
-		MinTcbDate:            time.Time{},
 	}
 }
 
@@ -1052,29 +1053,30 @@ func getTeeTcbSvn(tdQuoteBody any) ([]byte, []byte, error) {
 	return teeTcbSvn, teeTcbSvn2, nil
 }
 
-// readTcbInfoTcbStatus Returns status of matched TCB level, matched TDX Module level status, error. returns empty level incase of no level matches
-func readTcbInfoTcbStatus(tcbInfo pcs.TcbInfo, tdQuoteBody any, pckCertExtensions *pcs.PckExtensions) (pcs.TcbLevel, pcs.TcbLevel, error) {
+// readTcbInfoTcbStatus returns the matched platform TCB level and, when teeTcbSvn[1] > 0,
+// the matched TDX module TCB level (nil otherwise).
+func readTcbInfoTcbStatus(tcbInfo pcs.TcbInfo, tdQuoteBody any, pckCertExtensions *pcs.PckExtensions) (pcs.TcbLevel, *pcs.TcbLevel, error) {
 	tcbLevels := tcbInfo.TcbLevels
 	matchingTcbLevel, err := getMatchingTcbLevel(tcbLevels, tdQuoteBody, pckCertExtensions.TCB.PCESvn, pckCertExtensions.TCB.CPUSvnComponents)
 	if err != nil {
-		return pcs.TcbLevel{}, pcs.TcbLevel{}, err
+		return pcs.TcbLevel{}, nil, err
 	}
 	logger.V(2).Info("Matching TCB Level found: ", matchingTcbLevel)
 	teeTcbSvn, _, err := getTeeTcbSvn(tdQuoteBody)
 	if err != nil {
-		return pcs.TcbLevel{}, pcs.TcbLevel{}, err
+		return pcs.TcbLevel{}, nil, err
 	}
 	if teeTcbSvn[1] > 0 {
 		matchingTdxModuleTcbLevel, err := getMatchingTdxModuleTcbLevel(tcbInfo.TdxModuleIdentities, teeTcbSvn)
 		if err != nil {
-			return pcs.TcbLevel{}, pcs.TcbLevel{}, err
+			return pcs.TcbLevel{}, nil, err
 		}
 		logger.V(2).Info("Tdx Module TCB Status found: ", matchingTdxModuleTcbLevel.TcbStatus)
-		return matchingTcbLevel, *matchingTdxModuleTcbLevel, nil
+		return matchingTcbLevel, matchingTdxModuleTcbLevel, nil
 	}
 
 	logger.V(2).Info("TCB Status found: ", matchingTcbLevel.TcbStatus)
-	return matchingTcbLevel, pcs.TcbLevel{}, nil
+	return matchingTcbLevel, nil, nil
 }
 
 func isConfigurationNeeded(status pcs.TcbComponentStatus) bool {
@@ -1135,11 +1137,11 @@ func checkTcbLevelMinDate(component string, level pcs.TcbLevel, minTcbDate time.
 	}
 	tcbDate, err := time.Parse(time.RFC3339, level.TcbDate)
 	if err != nil {
-		return fmt.Errorf("parsing %s TCB date %q: %w", component, level.TcbDate, err)
+		return fmt.Errorf("parsing %s TCB date %q: %v", component, level.TcbDate, err)
 	}
 	if tcbDate.Before(minTcbDate) {
 		return fmt.Errorf("%s TCB date %s is older than minimum required %s",
-			component, tcbDate.UTC().Format(time.RFC3339), minTcbDate.UTC().Format(time.RFC3339))
+			component, tcbDate.UTC().Format(time.RFC3339Nano), minTcbDate.UTC().Format(time.RFC3339Nano))
 	}
 	return nil
 }
@@ -1152,8 +1154,8 @@ func checkTcbInfoMinTcbDate(tcbInfo pcs.TcbInfo, tdQuoteBody any, pckCertExtensi
 	if err := checkTcbLevelMinDate("TDX platform", found, minTcbDate); err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(tdxModuleFound, pcs.TcbLevel{}) {
-		if err := checkTcbLevelMinDate("TDX module", tdxModuleFound, minTcbDate); err != nil {
+	if tdxModuleFound != nil {
+		if err := checkTcbLevelMinDate("TDX module", *tdxModuleFound, minTcbDate); err != nil {
 			return err
 		}
 	}
@@ -1174,7 +1176,7 @@ func checkTcbInfoTcbStatus(tcbInfo pcs.TcbInfo, tdQuoteBody any, pckCertExtensio
 		return ErrTdxTcbStatus
 	}
 	var tdxModuleTcbStatus pcs.TcbComponentStatus
-	if reflect.DeepEqual(tdxModuleFound, pcs.TcbLevel{}) {
+	if tdxModuleFound == nil {
 		tdxModuleTcbStatus = pcs.TcbComponentStatusUpToDate
 	} else {
 		// when teeTcbSvn[1] > 0, tdxModuleFound is the matching TDX Module TCB Level.
@@ -1582,6 +1584,10 @@ func verifyEvidence(quote any, options *Options) error {
 	}
 	logger.V(1).Info("PCK Certificate Chain successfully verified")
 
+	if !options.MinTcbDate.IsZero() && !options.GetCollateral {
+		return ErrMinTcbDateRequiresCollateral
+	}
+
 	if options.GetCollateral {
 		logger.V(1).Info("Verifying the collaterals obtained from the Intel PCS")
 		if err := verifyCollateral(options); err != nil {
@@ -1641,16 +1647,14 @@ func SupportedTcbLevelsFromCollateral(quote any, options *Options) (pcs.TcbLevel
 		return pcs.TcbLevel{}, pcs.TcbLevel{}, err
 	}
 	var (
-		foundTcbInfo, foundTdxModuleTcbLevel pcs.TcbLevel
-		tcbErr                               error
-		teeTcbSvn                            []byte
+		foundTcbInfo           pcs.TcbLevel
+		foundTdxModuleTcbLevel *pcs.TcbLevel
+		tcbErr                 error
 	)
 	switch q := quote.(type) {
 	case *pb.QuoteV4:
-		teeTcbSvn = q.GetTdQuoteBody().GetTeeTcbSvn()
 		foundTcbInfo, foundTdxModuleTcbLevel, tcbErr = readTcbInfoTcbStatus(options.collateral.TdxTcbInfo.TcbInfo, q.GetTdQuoteBody(), options.pckCertExtensions)
 	case *pb.QuoteV5:
-		teeTcbSvn = q.GetTdQuoteBodyDescriptor().GetTdQuoteBodyV5().GetTeeTcbSvn()
 		foundTcbInfo, foundTdxModuleTcbLevel, tcbErr = readTcbInfoTcbStatus(options.collateral.TdxTcbInfo.TcbInfo, q.GetTdQuoteBodyDescriptor().GetTdQuoteBodyV5(), options.pckCertExtensions)
 	default:
 		return pcs.TcbLevel{}, pcs.TcbLevel{}, fmt.Errorf("unsupported quote type %T", quote)
@@ -1658,8 +1662,8 @@ func SupportedTcbLevelsFromCollateral(quote any, options *Options) (pcs.TcbLevel
 	if tcbErr != nil {
 		err = multierr.Combine(err, tcbErr)
 	}
-	if teeTcbSvn[1] > 0 {
-		foundTcbInfo = foundTdxModuleTcbLevel
+	if foundTdxModuleTcbLevel != nil {
+		foundTcbInfo = *foundTdxModuleTcbLevel
 	}
 
 	foundQe, qeErr := readQeTcbStatus(options.collateral.QeIdentity.EnclaveIdentity.TcbLevels, signedData.GetCertificationData().GetQeReportCertificationData().GetQeReport().GetIsvSvn())

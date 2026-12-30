@@ -1627,6 +1627,503 @@ func TestDisableTcbStatusCheckOption(t *testing.T) {
 	}
 }
 
+func TestCheckTcbLevelMinDate(t *testing.T) {
+	threshold := time.Date(2025, time.May, 14, 0, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name    string
+		level   pcs.TcbLevel
+		wantErr string
+	}{
+		{
+			name: "up_to_date_equal_threshold",
+			level: pcs.TcbLevel{
+				TcbStatus: pcs.TcbComponentStatusUpToDate,
+				TcbDate:   "2025-05-14T00:00:00Z",
+			},
+		},
+		{
+			name: "out_of_date_newer_than_threshold",
+			level: pcs.TcbLevel{
+				TcbStatus: pcs.TcbComponentStatusOutOfDate,
+				TcbDate:   "2025-08-12T00:00:00Z",
+			},
+		},
+		{
+			name: "sw_hardening_needed_equal_threshold",
+			level: pcs.TcbLevel{
+				TcbStatus: pcs.TcbComponentStatusSwHardeningNeeded,
+				TcbDate:   "2025-05-14T00:00:00Z",
+			},
+		},
+		{
+			name: "out_of_date_older_than_threshold",
+			level: pcs.TcbLevel{
+				TcbStatus: pcs.TcbComponentStatusOutOfDate,
+				TcbDate:   "2024-03-13T00:00:00Z",
+			},
+			wantErr: "older than minimum required",
+		},
+		{
+			name: "up_to_date_older_than_threshold",
+			level: pcs.TcbLevel{
+				TcbStatus: pcs.TcbComponentStatusUpToDate,
+				TcbDate:   "2024-03-13T00:00:00Z",
+			},
+			wantErr: "older than minimum required",
+		},
+		{
+			name: "revoked_rejected_even_if_newer",
+			level: pcs.TcbLevel{
+				TcbStatus: pcs.TcbComponentStatusRevoked,
+				TcbDate:   "2026-01-01T00:00:00Z",
+			},
+			wantErr: "not allowed",
+		},
+		{
+			name: "configuration_needed_rejected",
+			level: pcs.TcbLevel{
+				TcbStatus: pcs.TcbComponentStatusConfigurationNeeded,
+				TcbDate:   "2026-01-01T00:00:00Z",
+			},
+			wantErr: "not allowed",
+		},
+		{
+			name: "out_of_date_configuration_needed_rejected",
+			level: pcs.TcbLevel{
+				TcbStatus: pcs.TcbComponentStatusOutOfDateConfigurationNeeded,
+				TcbDate:   "2026-01-01T00:00:00Z",
+			},
+			wantErr: "not allowed",
+		},
+		{
+			name: "configuration_and_sw_hardening_needed_rejected",
+			level: pcs.TcbLevel{
+				TcbStatus: pcs.TcbComponentStatusConfigurationAndSWHardeningNeeded,
+				TcbDate:   "2026-01-01T00:00:00Z",
+			},
+			wantErr: "not allowed",
+		},
+		{
+			name: "relaunch_advised_configuration_needed_rejected",
+			level: pcs.TcbLevel{
+				TcbStatus: pcs.TcbComponentStatusRelaunchAdvisedConfigurationNeeded,
+				TcbDate:   "2026-01-01T00:00:00Z",
+			},
+			wantErr: "not allowed",
+		},
+		{
+			name: "empty_status_rejected",
+			level: pcs.TcbLevel{
+				TcbStatus: "",
+				TcbDate:   "2026-01-01T00:00:00Z",
+			},
+			wantErr: "not allowed",
+		},
+		{
+			name: "missing_tcb_date",
+			level: pcs.TcbLevel{
+				TcbStatus: pcs.TcbComponentStatusOutOfDate,
+				TcbDate:   "",
+			},
+			wantErr: "missing TcbDate",
+		},
+		{
+			name: "unparseable_tcb_date",
+			level: pcs.TcbLevel{
+				TcbStatus: pcs.TcbComponentStatusOutOfDate,
+				TcbDate:   "not-a-date",
+			},
+			wantErr: "parsing TDX platform TCB date",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkTcbLevelMinDate("TDX platform", tc.level, threshold)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("checkTcbLevelMinDate(%+v, %v) = %v, want nil", tc.level, threshold, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("checkTcbLevelMinDate(%+v, %v) = %v, want error containing %q", tc.level, threshold, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestCheckQeMinTcbDate(t *testing.T) {
+	threshold := time.Date(2025, time.May, 14, 0, 0, 0, 0, time.UTC)
+
+	levels := []pcs.TcbLevel{
+		{
+			Tcb:       pcs.Tcb{Isvsvn: 6},
+			TcbDate:   "2024-03-13T00:00:00Z", // older than threshold, but UpToDate
+			TcbStatus: pcs.TcbComponentStatusUpToDate,
+		},
+		{
+			Tcb:       pcs.Tcb{Isvsvn: 4},
+			TcbDate:   "2025-05-14T00:00:00Z",
+			TcbStatus: pcs.TcbComponentStatusOutOfDate,
+		},
+		{
+			Tcb:       pcs.Tcb{Isvsvn: 3},
+			TcbDate:   "2024-03-13T00:00:00Z",
+			TcbStatus: pcs.TcbComponentStatusOutOfDate,
+		},
+		{
+			Tcb:       pcs.Tcb{Isvsvn: 2},
+			TcbDate:   "2026-01-01T00:00:00Z",
+			TcbStatus: pcs.TcbComponentStatusRevoked,
+		},
+	}
+
+	tests := []struct {
+		name    string
+		isvsvn  uint32
+		wantErr string
+	}{
+		{
+			name:   "up_to_date_passes_even_with_older_tcb_date",
+			isvsvn: 6,
+		},
+		{
+			name:   "out_of_date_meets_threshold",
+			isvsvn: 4,
+		},
+		{
+			name:    "out_of_date_below_threshold_fails",
+			isvsvn:  3,
+			wantErr: "older than minimum required",
+		},
+		{
+			name:    "revoked_fails_even_if_newer_than_threshold",
+			isvsvn:  2,
+			wantErr: "not allowed",
+		},
+		{
+			name:    "unmatched_isvsvn_fails",
+			isvsvn:  1,
+			wantErr: "no matching QE TCB level found",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkQeMinTcbDate(levels, tc.isvsvn, threshold)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("checkQeMinTcbDate(isvsvn=%d) = %v, want nil", tc.isvsvn, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("checkQeMinTcbDate(isvsvn=%d) = %v, want error containing %q", tc.isvsvn, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestCheckTcbInfoMinTcbDate(t *testing.T) {
+	threshold := time.Date(2025, time.May, 14, 0, 0, 0, 0, time.UTC)
+
+	makeComponents := func(svn byte) []pcs.TcbComponent {
+		comps := make([]pcs.TcbComponent, 16)
+		for i := range comps {
+			comps[i].Svn = svn
+		}
+		return comps
+	}
+	makePckExt := func(cpuSvn byte, pceSvn uint16) *pcs.PckExtensions {
+		comps := make([]byte, 16)
+		for i := range comps {
+			comps[i] = cpuSvn
+		}
+		return &pcs.PckExtensions{
+			TCB: pcs.PckCertTCB{
+				CPUSvnComponents: comps,
+				PCESvn:           pceSvn,
+			},
+		}
+	}
+	makeQuoteBody := func(moduleSvn, moduleVersion byte) *pb.TDQuoteBody {
+		teeTcbSvn := make([]byte, 16)
+		teeTcbSvn[0] = moduleSvn
+		teeTcbSvn[1] = moduleVersion
+		return &pb.TDQuoteBody{TeeTcbSvn: teeTcbSvn}
+	}
+
+	makeQuoteBodyV5 := func(launchSvn, launchVer, currentSvn, currentVer byte) *pb.TDQuoteBodyV5 {
+		teeTcbSvn := make([]byte, 16)
+		teeTcbSvn[0] = launchSvn
+		teeTcbSvn[1] = launchVer
+		teeTcbSvn2 := make([]byte, 16)
+		teeTcbSvn2[0] = currentSvn
+		teeTcbSvn2[1] = currentVer
+		return &pb.TDQuoteBodyV5{TeeTcbSvn: teeTcbSvn, TeeTcbSvn2: teeTcbSvn2}
+	}
+
+	tcbInfo := pcs.TcbInfo{
+		TcbLevels: []pcs.TcbLevel{
+			{
+				Tcb: pcs.Tcb{
+					SgxTcbcomponents: makeComponents(5),
+					TdxTcbcomponents: makeComponents(0),
+					Pcesvn:           10,
+				},
+				TcbDate:   "2025-05-14T00:00:00Z",
+				TcbStatus: pcs.TcbComponentStatusOutOfDate,
+			},
+			{
+				Tcb: pcs.Tcb{
+					SgxTcbcomponents: makeComponents(2),
+					TdxTcbcomponents: makeComponents(0),
+					Pcesvn:           5,
+				},
+				TcbDate:   "2024-03-13T00:00:00Z",
+				TcbStatus: pcs.TcbComponentStatusOutOfDate,
+			},
+		},
+		TdxModuleIdentities: []pcs.TdxModuleIdentity{
+			{
+				ID: "TDX_01",
+				TcbLevels: []pcs.TcbLevel{
+					{
+						Tcb:       pcs.Tcb{Isvsvn: 6},
+						TcbDate:   "2025-08-12T00:00:00Z",
+						TcbStatus: pcs.TcbComponentStatusUpToDate,
+					},
+					{
+						Tcb:       pcs.Tcb{Isvsvn: 3},
+						TcbDate:   "2024-03-13T00:00:00Z",
+						TcbStatus: pcs.TcbComponentStatusOutOfDate,
+					},
+					{
+						Tcb:       pcs.Tcb{Isvsvn: 1},
+						TcbDate:   "2026-01-01T00:00:00Z",
+						TcbStatus: pcs.TcbComponentStatusRevoked,
+					},
+				},
+			},
+		},
+	}
+
+	tests := []struct {
+		name      string
+		quoteBody any
+		pckExt    *pcs.PckExtensions
+		wantErr   string
+	}{
+		{
+			name:      "tdx10_platform_meets_threshold",
+			quoteBody: makeQuoteBody(0, 0),
+			pckExt:    makePckExt(5, 10),
+		},
+		{
+			name:      "tdx10_platform_below_threshold",
+			quoteBody: makeQuoteBody(0, 0),
+			pckExt:    makePckExt(2, 5),
+			wantErr:   "TDX platform TCB date",
+		},
+		{
+			name:      "tdx15_both_platform_and_module_meet_threshold",
+			quoteBody: makeQuoteBody(6, 1),
+			pckExt:    makePckExt(5, 10),
+		},
+		{
+			name:      "tdx15_newer_module_cannot_mask_older_platform",
+			quoteBody: makeQuoteBody(6, 1),
+			pckExt:    makePckExt(2, 5),
+			wantErr:   "TDX platform TCB date",
+		},
+		{
+			name:      "tdx15_newer_platform_cannot_mask_older_module",
+			quoteBody: makeQuoteBody(3, 1),
+			pckExt:    makePckExt(5, 10),
+			wantErr:   "TDX module TCB date",
+		},
+		{
+			name:      "tdx15_revoked_module_rejected",
+			quoteBody: makeQuoteBody(1, 1),
+			pckExt:    makePckExt(5, 10),
+			wantErr:   "TDX module TCB level status",
+		},
+		{
+			name:      "quote_v5_meets_threshold",
+			quoteBody: makeQuoteBodyV5(6, 1, 6, 1),
+			pckExt:    makePckExt(5, 10),
+		},
+		{
+			name:      "quote_v5_patched_host_tee_tcb_svn2_cannot_mask_old_launch_module",
+			quoteBody: makeQuoteBodyV5(3, 1, 6, 1),
+			pckExt:    makePckExt(5, 10),
+			wantErr:   "TDX module TCB date",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkTcbInfoMinTcbDate(tcbInfo, tc.quoteBody, tc.pckExt, threshold)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("checkTcbInfoMinTcbDate(case=%s, minTcbDate=%v) = %v, want nil", tc.name, threshold, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("checkTcbInfoMinTcbDate(case=%s, minTcbDate=%v) = %v, want error containing %q", tc.name, threshold, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestMinTcbDateOption(t *testing.T) {
+	getter := testcases.TestGetter
+	fmspc := hex.EncodeToString([]byte{80, 128, 111, 0, 0, 0})
+
+	setup := func(t *testing.T) (*pb.QuoteV4, *PCKCertificateChain, *pcs.PckExtensions, *Collateral) {
+		t.Helper()
+		collateral := &Collateral{}
+		if err := getTcbInfo(context.Background(), fmspc, getter, collateral); err != nil {
+			t.Fatalf("getTcbInfo(%q) failed: %v", fmspc, err)
+		}
+		if err := getQeIdentity(context.Background(), getter, collateral); err != nil {
+			t.Fatalf("getQeIdentity() failed: %v", err)
+		}
+		anyQuote, err := abi.QuoteToProto(testdata.RawQuote)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quote, ok := anyQuote.(*pb.QuoteV4)
+		if !ok {
+			t.Fatal("quote is not a QuoteV4")
+		}
+		chain, err := ExtractChainFromQuote(quote)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ext, err := pcs.PckCertificateExtensions(chain.PCKCertificate)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		tcbInfo := &collateral.TdxTcbInfo.TcbInfo
+		qeIdentity := &collateral.QeIdentity.EnclaveIdentity
+		setTcbSvnValues(0, 0, &tcbInfo.TcbLevels[0].Tcb.TdxTcbcomponents, &tcbInfo.TcbLevels[0].Tcb.SgxTcbcomponents)
+		tcbInfo.TcbLevels[0].Tcb.Pcesvn = 0
+		qeIdentity.TcbLevels[0].Tcb.Isvsvn = 0
+
+		tcbInfo.TdxModule.Mrsigner.Bytes = quote.GetTdQuoteBody().GetMrSignerSeam()
+		seamAttributes := quote.GetTdQuoteBody().GetSeamAttributes()
+		tcbInfo.TdxModule.AttributesMask.Bytes = make([]byte, len(seamAttributes))
+		tcbInfo.TdxModule.Attributes.Bytes = make([]byte, len(seamAttributes))
+		for i := range seamAttributes {
+			tcbInfo.TdxModule.AttributesMask.Bytes[i] = 0xff
+			tcbInfo.TdxModule.Attributes.Bytes[i] = seamAttributes[i]
+		}
+
+		tcbInfo.TcbLevels[0].TcbStatus = pcs.TcbComponentStatusOutOfDate
+		tcbInfo.TcbLevels[0].TcbDate = "2025-05-14T00:00:00Z"
+		qeIdentity.TcbLevels[0].TcbStatus = pcs.TcbComponentStatusUpToDate
+		qeIdentity.TcbLevels[0].TcbDate = "2024-03-13T00:00:00Z"
+		return quote, chain, ext, collateral
+	}
+
+	tests := []struct {
+		name                  string
+		disableTcbStatusCheck bool
+		minTcbDate            time.Time
+		mutateCollateral      func(*Collateral)
+		wantErr               string
+	}{
+		{
+			name:                  "out_of_date_passes_when_tcb_date_meets_min_date_and_up_to_date_qe_older",
+			disableTcbStatusCheck: true,
+			minTcbDate:            time.Date(2025, time.May, 14, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:                  "out_of_date_fails_when_tcb_date_below_min_date",
+			disableTcbStatusCheck: true,
+			minTcbDate:            time.Date(2025, time.August, 12, 0, 0, 0, 0, time.UTC),
+			wantErr:               "failed minimum TCB date check",
+		},
+		{
+			name:                  "independent_flags_still_fail_status_check_when_not_disabled",
+			disableTcbStatusCheck: false,
+			minTcbDate:            time.Date(2025, time.May, 14, 0, 0, 0, 0, time.UTC),
+			wantErr:               ErrTdxTcbStatus.Error(),
+		},
+		{
+			name:                  "zero_min_tcb_date_with_status_disabled_passes",
+			disableTcbStatusCheck: true,
+			minTcbDate:            time.Time{},
+		},
+		{
+			name:                  "out_of_date_qe_below_min_date_fails",
+			disableTcbStatusCheck: true,
+			minTcbDate:            time.Date(2025, time.May, 14, 0, 0, 0, 0, time.UTC),
+			mutateCollateral: func(c *Collateral) {
+				c.QeIdentity.EnclaveIdentity.TcbLevels[0].TcbStatus = pcs.TcbComponentStatusOutOfDate
+				c.QeIdentity.EnclaveIdentity.TcbLevels[0].TcbDate = "2024-03-13T00:00:00Z"
+			},
+			wantErr: "QE Identity reported by Intel PCS failed minimum TCB date check",
+		},
+		{
+			name:                  "revoked_qe_fails_min_tcb_date_check",
+			disableTcbStatusCheck: true,
+			minTcbDate:            time.Date(2025, time.May, 14, 0, 0, 0, 0, time.UTC),
+			mutateCollateral: func(c *Collateral) {
+				c.QeIdentity.EnclaveIdentity.TcbLevels[0].TcbStatus = pcs.TcbComponentStatusRevoked
+				c.QeIdentity.EnclaveIdentity.TcbLevels[0].TcbDate = "2026-01-01T00:00:00Z"
+			},
+			wantErr: "QE Identity reported by Intel PCS failed minimum TCB date check",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			quote, chain, ext, collateral := setup(t)
+			if tc.mutateCollateral != nil {
+				tc.mutateCollateral(collateral)
+			}
+			opts := Options{
+				GetCollateral:         true,
+				Now:                   defaultTimeSet(),
+				chain:                 chain,
+				collateral:            collateral,
+				pckCertExtensions:     ext,
+				DisableTcbStatusCheck: tc.disableTcbStatusCheck,
+				MinTcbDate:            tc.minTcbDate,
+			}
+			err := verifyQuote(quote, &opts)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Errorf("verifyQuote(disableTcbStatusCheck=%v, minTcbDate=%v) = %v, want nil", tc.disableTcbStatusCheck, tc.minTcbDate, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("verifyQuote(disableTcbStatusCheck=%v, minTcbDate=%v) = %v, want error containing %q", tc.disableTcbStatusCheck, tc.minTcbDate, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestMinTcbDateRequiresCollateral(t *testing.T) {
+	now := time.Date(2026, time.February, 3, 1, 0, 0, 0, time.UTC)
+	opts := &Options{
+		GetCollateral: false,
+		Now:           testTimeSet(now),
+		MinTcbDate:    time.Date(2025, time.May, 14, 0, 0, 0, 0, time.UTC),
+	}
+	err := RawTdxQuote(testdata.RawQuote, opts)
+	if !errors.Is(err, ErrMinTcbDateRequiresCollateral) {
+		t.Errorf("RawTdxQuote(GetCollateral=false, MinTcbDate=%v) = %v, want %v", opts.MinTcbDate, err, ErrMinTcbDateRequiresCollateral)
+	}
+}
+
 func FuzzRawTdxQuote(f *testing.F) {
 	// Both sample quotes' PCK chains are valid on this date.
 	now := time.Date(2026, time.February, 3, 1, 0, 0, 0, time.UTC)
