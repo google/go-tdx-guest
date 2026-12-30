@@ -90,11 +90,11 @@ verify.TdxQuote(myAttestation, verify.Options())
 
 #### `Options` type
 
-This type contains six fields:
+This type contains seven fields:
 
 *   `GetCollateral bool`: if true, then `TdxQuote` will download the collateral
     from Intel PCS API service and check against collateral obtained.
-    Must be `true` if `CheckRevocations` is true.
+    Must be `true` if `CheckRevocations` is true or `MinTcbDate` is non-zero.
 *   `CheckRevocations bool`: if true, then `TdxQuote` will download the
     certificate revocation list (CRL) from Intel PCS API service and check for
     revocations.
@@ -109,6 +109,11 @@ This type contains six fields:
     Certificate chain verification is performed using trusted roots.
 *   `DisableTcbStatusCheck bool`: if true, then `TdxQuote` will NOT check the TCB
     status reported by Intel PCS. Default is `false`.
+*   `MinTcbDate time.Time`: if non-zero, requires `GetCollateral` to be `true` and
+    enforces `TcbDate >= MinTcbDate` on matched TDX platform, TDX 1.5 module, and
+    non-`UpToDate` QE TCB levels (allowing only `UpToDate`, `OutOfDate`, and
+    `SWHardeningNeeded`). Evaluated independently of `DisableTcbStatusCheck`.
+    Default is the zero `time.Time` (disabled).
 
 ## `rtmr`
 
