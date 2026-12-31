@@ -16,8 +16,8 @@ package dice
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -275,8 +275,12 @@ func validateCertCryptoProfile(cert *x509.Certificate) error {
 	if !ok {
 		return fmt.Errorf("%w: expected ECDSA public key, got %T", ErrCertInvalidKey, cert.PublicKey)
 	}
-	if pub.Curve != elliptic.P384() {
-		return fmt.Errorf("%w: expected P-384 curve, got %s", ErrCertInvalidKey, pub.Curve.Params().Name)
+	ecdhPub, err := pub.ECDH()
+	if err != nil {
+		return fmt.Errorf("%w: invalid ECDSA public key: %v", ErrCertInvalidKey, err)
+	}
+	if ecdhPub.Curve() != ecdh.P384() {
+		return fmt.Errorf("%w: expected P-384 curve, got %s", ErrCertInvalidKey, ecdhPub.Curve())
 	}
 	return nil
 }

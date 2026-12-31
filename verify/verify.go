@@ -18,8 +18,8 @@ package verify
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/x509"
 	_ "embed"
@@ -29,7 +29,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"math/big"
 	"net/url"
 	"os"
 	"reflect"
@@ -299,22 +298,32 @@ func extractCaFromPckCert(pckCert *x509.Certificate) (string, error) {
 	return "", ErrPckCertCANil
 }
 
-// bytesToEcdsaPubKey converts byte array to ecdsa public key format
+// bytesToEcdsaPubKey converts 64 raw P-256 X||Y bytes to an ECDSA public key.
 func bytesToEcdsaPubKey(b []byte) (*ecdsa.PublicKey, error) {
-	size := len(b)
-	if size != pubKeySize {
+	if len(b) != pubKeySize {
 		return nil, ErrPublicKeySize
 	}
-	publicKey := &ecdsa.PublicKey{
-		Curve: elliptic.P256(),
-		X:     new(big.Int).SetBytes(b[0 : pubKeySize/2]),
-		Y:     new(big.Int).SetBytes(b[pubKeySize/2 : pubKeySize]),
-	}
+	var uncompressed [1 + pubKeySize]byte
+	uncompressed[0] = pubKeyHeaderByte
+	copy(uncompressed[1:], b)
 
-	logger.V(2).Info("Public Key is on curve ", publicKey.Curve.Params().Name)
-	if !publicKey.Curve.IsOnCurve(publicKey.X, publicKey.Y) {
-		return nil, fmt.Errorf("public key is not on curve %q", publicKey.Curve.Params().Name)
+	ecdhPub, err := ecdh.P256().NewPublicKey(uncompressed[:])
+	if err != nil {
+		return nil, fmt.Errorf("public key is not on curve P-256: %w", err)
 	}
+	der, err := x509.MarshalPKIXPublicKey(ecdhPub)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal P-256 public key: %w", err)
+	}
+	parsed, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse P-256 public key: %w", err)
+	}
+	publicKey, ok := parsed.(*ecdsa.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("unexpected public key type %T", parsed)
+	}
+	logger.V(2).Info("Public Key is on curve ", ecdhPub.Curve())
 	return publicKey, nil
 }
 

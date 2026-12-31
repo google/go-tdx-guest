@@ -798,3 +798,68 @@ func TestVerifyQuoteNegative(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateCertCryptoProfileInvalidKey(t *testing.T) {
+	p224Key, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate P-224 key: %v", err)
+	}
+	p256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate P-256 key: %v", err)
+	}
+	p521Key, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate P-521 key: %v", err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("failed to generate RSA key: %v", err)
+	}
+
+	tests := []struct {
+		name   string
+		pubKey any
+	}{
+		{
+			name:   "non-ECDSA key",
+			pubKey: &rsaKey.PublicKey,
+		},
+		{
+			name:   "nil curve",
+			pubKey: &ecdsa.PublicKey{},
+		},
+		{
+			name:   "P-224 curve",
+			pubKey: &p224Key.PublicKey,
+		},
+		{
+			name:   "P-256 curve",
+			pubKey: &p256Key.PublicKey,
+		},
+		{
+			name:   "P-521 curve",
+			pubKey: &p521Key.PublicKey,
+		},
+		{
+			name: "off-curve P-384 key",
+			pubKey: &ecdsa.PublicKey{
+				Curve: elliptic.P384(),
+				X:     big.NewInt(1),
+				Y:     big.NewInt(1),
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cert := &x509.Certificate{
+				SignatureAlgorithm: x509.ECDSAWithSHA384,
+				PublicKey:          tc.pubKey,
+			}
+			if err := validateCertCryptoProfile(cert); !errors.Is(err, ErrCertInvalidKey) {
+				t.Errorf("validateCertCryptoProfile() = %v, want %v", err, ErrCertInvalidKey)
+			}
+		})
+	}
+}

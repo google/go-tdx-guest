@@ -17,6 +17,10 @@ package verify
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -1624,6 +1628,96 @@ func TestDisableTcbStatusCheckOption(t *testing.T) {
 	}
 	if err := verifyQuote(quote, &optsTrue); err == nil || !strings.Contains(err.Error(), ErrTdxTcbStatus.Error()) {
 		t.Errorf("verifyQuote() with DisableTcbStatusCheck=false got %v, want error containing %v", err, ErrTdxTcbStatus)
+	}
+}
+
+func TestBytesToEcdsaPubKey(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("ecdsa.GenerateKey() failed: %v", err)
+	}
+	ecdhPub, err := priv.PublicKey.ECDH()
+	if err != nil {
+		t.Fatalf("PublicKey.ECDH() failed: %v", err)
+	}
+	rawXY := ecdhPub.Bytes()[1:]
+
+	got, err := bytesToEcdsaPubKey(rawXY)
+	if err != nil {
+		t.Fatalf("bytesToEcdsaPubKey() returned unexpected error: %v", err)
+	}
+	if !got.Equal(&priv.PublicKey) {
+		t.Errorf("bytesToEcdsaPubKey() returned key that does not match generated public key")
+	}
+
+	digest := sha256.Sum256([]byte("tdx quote body"))
+	sig, err := ecdsa.SignASN1(rand.Reader, priv, digest[:])
+	if err != nil {
+		t.Fatalf("ecdsa.SignASN1() failed: %v", err)
+	}
+	if !ecdsa.VerifyASN1(got, digest[:], sig) {
+		t.Errorf("ecdsa.VerifyASN1() failed with parsed public key")
+	}
+}
+
+func TestBytesToEcdsaPubKeyInvalid(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("ecdsa.GenerateKey() failed: %v", err)
+	}
+	ecdhPub, err := priv.PublicKey.ECDH()
+	if err != nil {
+		t.Fatalf("PublicKey.ECDH() failed: %v", err)
+	}
+	offCurve := append([]byte(nil), ecdhPub.Bytes()[1:]...)
+	offCurve[len(offCurve)-1] ^= 0x01
+
+	allFF := bytes.Repeat([]byte{0xff}, pubKeySize)
+
+	tests := []struct {
+		name    string
+		input   []byte
+		wantErr error
+	}{
+		{
+			name:    "empty",
+			input:   nil,
+			wantErr: ErrPublicKeySize,
+		},
+		{
+			name:    "short",
+			input:   make([]byte, pubKeySize-1),
+			wantErr: ErrPublicKeySize,
+		},
+		{
+			name:    "long",
+			input:   make([]byte, pubKeySize+1),
+			wantErr: ErrPublicKeySize,
+		},
+		{
+			name:  "zero_coordinates",
+			input: make([]byte, pubKeySize),
+		},
+		{
+			name:  "off_curve",
+			input: offCurve,
+		},
+		{
+			name:  "coordinates_exceed_field_prime",
+			input: allFF,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			pub, err := bytesToEcdsaPubKey(tc.input)
+			if err == nil {
+				t.Fatalf("bytesToEcdsaPubKey(%x) = %v, want error", tc.input, pub)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Errorf("bytesToEcdsaPubKey() error = %v, want %v", err, tc.wantErr)
+			}
+		})
 	}
 }
 
